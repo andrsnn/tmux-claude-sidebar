@@ -25,6 +25,7 @@
 #                                     window number (tmux's own) or the row
 #                                     in the sidebar's list
 #   sidebar.sh jump <n> <client>      go to the n-th window in the list
+#   sidebar.sh inbox <client>         open the inbox popup (inbox.py)
 #   sidebar.sh stale ask|close <client>  close the stale windows of the
 #                                     client's session (ask confirms first)
 #   sidebar.sh stale days N|load      how many days without a status change
@@ -178,6 +179,16 @@ click() {
     k:F) search "$client" ;;
     k:T) sched "$client" ;;
     k:K) keys_mode toggle ;;
+    k:I) inbox "$client" ;;
+    i:)
+      # "▤ INBOX ... [↻][open]": [↻] refreshes, anything else opens it.
+      pw=$(tmux display-message -p -t "$pane" '#{pane_width}')
+      if [ "$x" -ge $((pw - 10)) ] && [ "$x" -le $((pw - 8)) ]; then
+        python3 -I "$DIR/inbox.py" refresh --bg >/dev/null 2>&1
+        wake
+      else
+        inbox "$client"
+      fi ;;
     k:?)
       # Same as typing Ctrl-b <key>: whatever the user has bound runs, so
       # rename, the kill-window confirm and choose-tree behave as when typed.
@@ -444,6 +455,15 @@ sched() {
   return 0
 }
 
+# The inbox popup: everything that wants you, from your MCP connectors.
+inbox() {
+  client="$1"
+  dir=$(tmux display -p -c "$client" '#{pane_current_path}' 2>/dev/null)
+  tmux display-popup -c "$client" -E -w 92% -h 85% -T " Inbox " \
+    "python3 -I '$DIR/inbox.py' ui --client '$client' --dir '$dir'" 2>/dev/null
+  return 0
+}
+
 # Swap a window with its neighbour in index order, or move it to the front.
 move() {
   win="$1" where="$2"
@@ -531,8 +551,9 @@ case "$cmd" in
   judge) judge "${1:-toggle}" ;;
   sched) sched "$@" ;;
   keys) keys_mode "${1:-toggle}" ;;
+  inbox) inbox "$@" ;;
   jump) jump "$@" ;;
   stale) stale "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale" >&2; exit 2 ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox" >&2; exit 2 ;;
 esac
 exit 0

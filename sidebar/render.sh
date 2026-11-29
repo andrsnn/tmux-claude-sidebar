@@ -24,6 +24,7 @@ BLUE="${ESC}[34m"
 GREEN="${ESC}[32m"
 YELLOW="${ESC}[33m"
 BYELLOW="${ESC}[1;33m"
+BRED="${ESC}[1;31m"
 ORANGE="${ESC}[38;5;208m"
 MAGENTA="${ESC}[35m"
 BMAGENTA="${ESC}[1;35m"
@@ -96,6 +97,7 @@ w|pick from list|w
 c|new window|c
 ,|rename window|,
 &|close window|&
+I|inbox|I
 F|search prompts|F
 T|scheduled tasks|T
 d|detach|d
@@ -221,6 +223,7 @@ EOF
     done < "$schedf"
   fi
   nsched=$((2 + ntasks + nruns)); [ "$ntasks" = 0 ] && nsched=3
+  nsched=$((nsched + 2))          # and the INBOX line above it
 
   out="${ESC}[H"
   row=0
@@ -284,6 +287,28 @@ EOF
     line " ${GREY}[${R}${F}${GREY}]${R}"
     [ "$row" -le "$height" ] && map="$map $((row - 1))=c:stale"
   fi
+
+  # INBOX: counts by priority from inbox.py's summary, [↻] refreshes.
+  line ""
+  ib0="" ib1="" ib2="" ib3="" ibst="" ibat=""
+  [ -f "$HOME/.tmux/claude-sidebar-inbox/summary.txt" ] &&
+    IFS='|' read -r ib0 ib1 ib2 ib3 ibst ibat < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
+  if [ "$ibst" = running ]; then
+    ibt="${ORANGE}↻ refreshing…${R}" ibn=13
+  elif [ -z "$ibat" ]; then
+    ibt="${GREY}press [↻] to fill${R}" ibn=17
+  elif [ "$((ib0 + ib1 + ib2 + ib3))" = 0 ]; then
+    ibt="${GREEN}all clear${R}" ibn=9
+  else
+    ibt="" ibn=0
+    [ "${ib0:-0}" != 0 ] && ibt="$ibt${BRED}P0${R} $ib0 " && ibn=$((ibn + 4 + ${#ib0}))
+    [ "${ib1:-0}" != 0 ] && ibt="$ibt${YELLOW}P1${R} $ib1 " && ibn=$((ibn + 4 + ${#ib1}))
+    ibr=$((${ib2:-0} + ${ib3:-0}))
+    [ "$ibr" != 0 ] && ibt="$ibt${GREY}+$ibr${R}" && ibn=$((ibn + 1 + ${#ibr}))
+  fi
+  pad_ $((inner - 9 - 9 - ibn))
+  line " ${CYAN}▤ INBOX${R} ${ibt}${P}${GREY}[${R}↻${GREY}][${R}open${GREY}]${R}"
+  [ "$row" -le "$height" ] && map="$map $((row - 1))=i:"
 
   # SCHEDULED: each task, when it runs next, and how its last run went.
   line ""

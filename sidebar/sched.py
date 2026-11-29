@@ -673,6 +673,11 @@ def tick(key, now=None):
             set_note(key, task["id"], str(e)[:60])
     cleanup(key, tasks, now)
     write_summary(key, tasks, now)
+    # The inbox can refresh by itself too (off unless you ask for it).
+    inbox = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbox.py")
+    if os.path.exists(inbox):
+        subprocess.run([sys.executable, "-I", inbox, "auto"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
 def cleanup(key, tasks, now):

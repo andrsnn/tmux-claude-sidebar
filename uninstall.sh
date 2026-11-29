@@ -34,6 +34,8 @@ if tmux list-sessions >/dev/null 2>&1; then
   tmux unbind-key S 2>/dev/null || true
   tmux unbind-key F 2>/dev/null || true
   tmux unbind-key T 2>/dev/null || true
+  tmux unbind-key I 2>/dev/null || true
+  [ -f "$HOME/.tmux/sidebar/inbox.py" ] && python3 -I "$HOME/.tmux/sidebar/inbox.py" cancel 2>/dev/null || true
   # prefix 1-9: your own bindings, if "jump to list rows" was on.
   if [ "$(tmux show-option -gqv @claude_sidebar_keys)" = position ] &&
      [ -f "$HOME/.tmux/sidebar/digit-keys.conf" ]; then
@@ -68,6 +70,10 @@ rm -f "$HOME/.tmux/claude-sidebar-width" "$HOME/.tmux/claude-sidebar-sort" \
       "$HOME/.tmux/claude-sidebar-judge" "$HOME/.tmux/claude-sidebar-keys" \
       "$HOME/.tmux/claude-sidebar-stale-days" \
       "$HOME"/.tmux/claude-sidebar-sched-*
+# The inbox's copy of your items goes; what you told it is kept.
+rm -f "$HOME/.tmux/claude-sidebar-inbox/items.json" "$HOME/.tmux/claude-sidebar-inbox/summary.txt" \
+      "$HOME/.tmux/claude-sidebar-inbox/status.json" "$HOME/.tmux/claude-sidebar-inbox/chat.json" \
+      "$HOME/.tmux/claude-sidebar-inbox/servers.json" "$HOME/.tmux/claude-sidebar-inbox/refresh.log"
 # Your scheduled tasks are kept, in case you install again.
 [ -f "$HOME/.tmux/claude-sidebar-schedules.json" ] &&
   echo "Kept your scheduled tasks in ~/.tmux/claude-sidebar-schedules.json."

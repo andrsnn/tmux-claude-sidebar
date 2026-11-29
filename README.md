@@ -32,6 +32,8 @@ From the top:
 - **`[× close N stale (1d+)]`**, under the list when any window's status has
   not changed for a day or more. Click it to close those windows (it asks
   first).
+- **▤ INBOX**: counts by priority of what wants you (pull requests, Slack,
+  Asana, incidents). `[↻]` refreshes it, `[open]` (or `Ctrl-b I`) opens it.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
   you). Click a task to manage it, a run line to go to that window, or
@@ -83,6 +85,34 @@ From the top:
   all tmux sessions (from each session's transcript, so older prompts and
   resumed sessions are included). `Enter` goes to that window, `Tab` lists all
   prompts, `Esc` closes.
+- **Inbox** (`Ctrl-b I`): one table of what wants your attention, gathered
+  by Claude Code from your MCP connectors (Slack, Asana, GitHub, an incident
+  tool, whatever you have connected; pull requests also through `gh`).
+
+  ![The inbox popup with made-up items: an incident and a manager's DM at P0, pull requests and Asana tasks below, tabs for each source and each Asana project, the chosen item's details, and the last chat answer.](docs/inbox.png)
+
+  - **The table**: priority, source, item, who, age and state, most urgent
+    first. `Tab` moves through the views: All, each source, and each Asana
+    project (a small Asana viewer). `Enter` opens the link, `w` starts a
+    Claude window on the item, `1`-`4` sets the priority, `p` pins, `s`
+    snoozes until tomorrow, `d` marks it done (`u` undoes), `/` filters.
+  - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
+    (`r` again stops it). It can also refresh by itself: tell it "refresh
+    every 30 minutes" (off by default).
+  - **Tell it what matters**: press `t` and type, for example "anything from
+    my manager is urgent", "hide bot pull requests", or "add the Asana
+    project Security". It changes the table now and remembers it for every
+    refresh. You can also ask it questions about the list. What it has
+    remembered stays out of the way; `n` shows it, and `x` there forgets one.
+  - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
+    tools whose names say they read (get, list, search, read, fetch, find,
+    query, view) and a few read-only `gh` commands are allowed; any tool
+    whose name says it writes (post, send, create, update, delete, comment,
+    react, ...) is denied, so it cannot post or change anything.
+  - **Kept on this computer** in `~/.tmux/claude-sidebar-inbox/` (files only
+    you can read). Each refresh is one Claude run on Sonnet; each chat
+    message one small Haiku run. Uninstall removes the cached items and keeps
+    what you told it.
 - **Scheduled tasks** (`Ctrl-b T`, or `[+ add]`): run a prompt or a skill on
   a schedule, like `/loop` but in your own tmux and repos. Examples:
   "wrap up the day" at `weekdays 5:30pm` running `/wrap-up`; "PRs rebased?"
@@ -173,7 +203,7 @@ Right-click on a window row:
 ![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, and turn off the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
-`Ctrl-b F` and `Ctrl-b T`.
+`Ctrl-b I`, `Ctrl-b F` and `Ctrl-b T`.
 
 Clicking `×` on the "Review cache PR" row shows this prompt at the bottom.
 `y` closes the window, `n` keeps it:
@@ -203,7 +233,7 @@ Running `./install.sh` again is safe; it replaces what it installed before.
 - **`~/.tmux/sidebar/`**: the scripts (`render.sh` draws the sidebar,
   `sidebar.sh` handles clicks and tmux hooks, `hook.sh` records Claude Code's
   state, `judge.py` is the wrapped-up check, `search.py` the search popup,
-  `sched.py` the scheduler).
+  `sched.py` the scheduler, `inbox.py` the inbox).
 - **`~/.tmux/plugins/`**: [tmux-sensible](https://github.com/tmux-plugins/tmux-sensible)
   v3.0.0 and [catppuccin/tmux](https://github.com/catppuccin/tmux) v2.3.2,
   cloned with git and checked out at a fixed commit (no TPM). The commits are

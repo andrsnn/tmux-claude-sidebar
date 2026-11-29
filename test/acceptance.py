@@ -399,6 +399,7 @@ def run(c, work, proj):
     search_checks(c, W)
     judge_checks(c, W)
     sched_checks(c, W)
+    inbox_checks(c, W)
 
     if args.claude:
         claude_checks(c, proj, close_via_x)
@@ -1341,6 +1342,162 @@ def keys_checks(c, W):
             os.path.exists(keys_file) and os.remove(keys_file)
         else:
             open(keys_file, "w").write(saved)
+        clear_states()
+
+
+def inbox_checks(c, W):
+    """The inbox: sidebar line, refresh (read only), popup, views, chat."""
+    clear_states()
+    box = os.path.join(HOME, ".tmux", "claude-sidebar-inbox")
+    shutil.rmtree(box, ignore_errors=True)
+    stub = tempfile.mkdtemp(prefix="tcs-inbox-")
+    log, opened = os.path.join(stub, "calls"), os.path.join(stub, "opened")
+    items = {"items": [
+        {"id": "https://example.com/inc/7", "source": "incident", "title": "Elevated error rate",
+         "priority": "P0", "why": "you are on call", "url": "https://example.com/inc/7"},
+        {"id": "https://example.com/pr/1", "source": "pr", "title": "Add retries to the uploader",
+         "who": "alice", "group": "acme/widgets", "priority": "P1", "url": "https://example.com/pr/1"},
+        {"id": "slack:C1/1", "source": "slack", "title": "Can you look at the dashboard?", "who": "bob",
+         "group": "DM", "priority": "P1", "url": "https://example.com/slack/1"},
+        {"id": "asana:1", "source": "asana", "title": "Write the rollout plan", "group": "Platform > Doing",
+         "priority": "P2", "url": "https://example.com/asana/1"},
+        {"id": "asana:2", "source": "asana", "title": "Review access list", "group": "Security > Backlog",
+         "priority": "P3", "url": "https://example.com/asana/2"}],
+        "sources": [{"name": "pull requests", "ok": True}, {"name": "incidents", "ok": True}]}
+    json.dump(items, open(os.path.join(stub, "items.json"), "w"))
+    json.dump({"reply": "Got it: bob comes first.", "add_notes": ["Anything from bob is P0"],
+               "updates": [{"id": "slack:C1/1", "priority": "P0"}]},
+              open(os.path.join(stub, "chat.json"), "w"))
+    with open(os.path.join(stub, "claude"), "w") as f:
+        f.write('#!/bin/sh\n{ echo "CALL"; printf "%%s\\n" "$@"; } >> %s\n'
+                'if [ "$1" = mcp ]; then echo "claude.ai Slack: https://mcp.example.com - ok - ✓ Connected"; exit 0; fi\n'
+                'case "$*" in *add_notes*) cat %s/chat.json ;; *json-schema*) sleep 3; cat %s/items.json ;;\n'
+                '  *) printf "%%s\\n" "$@" > %s/work-args; exec sleep 300 ;; esac\n' % (log, stub, stub, stub))
+    with open(os.path.join(stub, "opener"), "w") as f:
+        f.write('#!/bin/sh\necho "$1" >> %s\n' % opened)
+    for x in ("claude", "opener"):
+        os.chmod(os.path.join(stub, x), 0o755)
+    server_path = tmux("show-environment", "-g", "PATH").partition("=")[2]
+    tmux("set-environment", "-g", "PATH", stub + os.pathsep + ENV["PATH"])
+    tmux("set-environment", "-g", "TCS_OPENER", os.path.join(stub, "opener"))
+    py = os.path.join(HOME, ".tmux", "sidebar", "inbox.py")
+    prefs = lambda: json.load(open(os.path.join(box, "prefs.json"))) if os.path.exists(os.path.join(box, "prefs.json")) else {}
+    cur = current_window()
+    try:
+        check("inbox: sidebar shows the INBOX line before any refresh",
+              wait(lambda: any("▤ INBOX" in l and "press [↻]" in l and l.rstrip().endswith("[↻][open]")
+                               for l in sidebar_lines()), 3), "\n".join(sidebar_lines()))
+        y = next(i for i, l in enumerate(sidebar_lines()) if "▤ INBOX" in l)
+        c.click(W - 9, y)                       # [↻]
+        check("inbox: [↻] starts a refresh, shown in the sidebar",
+              wait(lambda: any("▤ INBOX" in l and "refreshing" in l for l in sidebar_lines()), 4),
+              "\n".join(sidebar_lines()))
+        check("inbox: when it lands, the sidebar shows counts by priority",
+              wait(lambda: any("▤ INBOX" in l and "P0 1" in l and "P1 2" in l and "+2" in l
+                               for l in sidebar_lines()), 10), "\n".join(sidebar_lines()))
+        calls = open(log).read()
+        refresh_call = [x for x in calls.split("CALL\n") if "json-schema" in x and "add_notes" not in x][-1]
+        argv = refresh_call.splitlines()
+        check("inbox: refresh runs read only (dontAsk, Bash only, read tools allowed, writes denied)",
+              argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--tools") + 1] == "Bash"
+              and "mcp__claude_ai_Slack__*search*" in argv and "mcp__*__*post*" in argv
+              and "Bash(gh search prs:*)" in argv, refresh_call[:600])
+        check("inbox: the refresh prompt says read only and comes after --",
+              "--" in argv and "Read only. Never post" in "\n".join(argv[argv.index("--") + 1:]))
+
+        # The popup.
+        c.buf = b""
+        c.prefix("I")
+        check("inbox: prefix I opens the popup with the items",
+              wait(lambda: b"Inbox" in c.buf and b"Elevated error rate" in c.buf, 4), c.buf[-300:])
+        c.send("\r")
+        check("inbox: Enter opens the top item's link (P0 first)",
+              wait(lambda: os.path.exists(opened) and open(opened).read().split()[-1:] == ["https://example.com/inc/7"], 3))
+        for _ in range(6):                      # All, PRs, Slack, Asana, Incidents, Asana: Platform, Asana: Security
+            c.send("\t")
+        c.send("\r")
+        check("inbox: Tab goes through the views; the Asana: Security view has only its task",
+              wait(lambda: open(opened).read().split()[-1:] == ["https://example.com/asana/2"], 3),
+              open(opened).read())
+        c.send("\t")                            # back to All
+        c.send("2")
+        check("inbox: 2 sets the priority (P1), kept as yours",
+              wait(lambda: prefs().get("https://example.com/inc/7", {}).get("priority") == "P1", 3), str(prefs()))
+        c.send("1")
+        c.send("d")
+        check("inbox: d marks it done (hidden)", wait(lambda: prefs().get("https://example.com/inc/7", {}).get("done"), 3))
+        c.send("u")
+        check("inbox: u brings it back", wait(lambda: not prefs().get("https://example.com/inc/7", {}).get("done"), 3))
+
+        # The chat.
+        c.buf = b""
+        c.send("t")
+        c.send("anything from bob is urgent")
+        c.send("\r")
+        check("inbox: the chat answers", wait(lambda: b"Got it: bob comes first." in c.buf, 8), c.buf[-300:])
+        notes = json.load(open(os.path.join(box, "notes.json")))
+        check("inbox: what you said is kept as a note", [n["text"] for n in notes] == ["Anything from bob is P0"], str(notes))
+        check("inbox: and applied to the items now", prefs().get("slack:C1/1", {}).get("priority") == "P0", str(prefs()))
+        chat_call = [x for x in open(log).read().split("CALL\n") if "add_notes" in x][-1].splitlines()
+        check("inbox: the chat call has no tools", chat_call[chat_call.index("--tools") + 1] == ""
+              and chat_call[chat_call.index("--model") + 1] == "haiku")
+        c.buf = b""
+        c.send("n")
+        check("inbox: n shows what it has learned (not shown otherwise)",
+              wait(lambda: b"What you have told it" in c.buf and b"Anything from bob is P0" in c.buf, 3))
+        c.send("\x1b")
+        time.sleep(0.4)
+
+        # Work on it: a new Claude window, started on the item.
+        n = len(windows())
+        before_w = set(windows())
+        c.send("w")
+        check("inbox: w opens a Claude window on the item",
+              wait(lambda: len(windows()) == n + 1 and os.path.exists(os.path.join(stub, "work-args")), 4))
+        check("inbox: ...with the item in its first prompt",
+              "Help me with this item from my inbox" in open(os.path.join(stub, "work-args")).read())
+        for new in set(windows()) - before_w:
+            tmux("kill-window", "-t", new, check=False)
+        tmux("select-window", "-t", cur)
+
+        # Refresh from the popup, and stop it.
+        c.buf = b""
+        c.prefix("I")
+        wait(lambda: b"Inbox" in c.buf, 4)
+        c.send("r")
+        check("inbox: r in the popup refreshes", wait(lambda: b"refreshing" in c.buf, 3), c.buf[-200:])
+        c.send("r")
+        st = os.path.join(box, "status.json")
+        check("inbox: r again stops it",
+              wait(lambda: json.load(open(st)).get("state") == "idle", 5), open(st).read())
+        check("inbox: stopping is not shown as a failure", json.load(open(st)).get("error") == "")
+        c.send("\x1b")
+        time.sleep(0.4)
+
+        # Auto refresh: off by default, on when asked (the scheduler calls auto).
+        before = open(log).read().count("json-schema")
+        subprocess.run(["python3", "-I", py, "auto"], env=dict(tmux_env(), PATH=stub + os.pathsep + ENV["PATH"]))
+        time.sleep(1)
+        check("inbox: no refresh by itself unless asked", open(log).read().count("json-schema") == before)
+        cfg = os.path.join(box, "settings.json")
+        json.dump({"auto_refresh_minutes": 1}, open(cfg, "w"))
+        it = json.load(open(os.path.join(box, "items.json")))
+        it["refreshed_at"] = int(time.time()) - 120
+        json.dump(it, open(os.path.join(box, "items.json"), "w"))
+        s = json.load(open(st)); s["started"] = 0; json.dump(s, open(st, "w"))
+        subprocess.run(["python3", "-I", py, "auto"], env=dict(tmux_env(), PATH=stub + os.pathsep + ENV["PATH"]))
+        check("inbox: with auto refresh on, it refreshes when due",
+              wait(lambda: open(log).read().count("json-schema") > before, 5))
+        wait(lambda: json.load(open(st)).get("state") == "idle", 8)
+        check("inbox: files are private to you",
+              all(os.stat(os.path.join(box, f)).st_mode & 0o777 == 0o600
+                  for f in ("items.json", "prefs.json", "notes.json")))
+    finally:
+        subprocess.run(["python3", "-I", py, "cancel"], env=tmux_env())
+        if server_path:
+            tmux("set-environment", "-g", "PATH", server_path)
+        tmux("set-environment", "-gu", "TCS_OPENER")
+        shutil.rmtree(box, ignore_errors=True)
         clear_states()
 
 
