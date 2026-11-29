@@ -73,7 +73,8 @@ rm -f "$HOME/.tmux/claude-sidebar-width" "$HOME/.tmux/claude-sidebar-sort" \
 # The inbox's copy of your items goes; what you told it is kept.
 rm -f "$HOME/.tmux/claude-sidebar-inbox/items.json" "$HOME/.tmux/claude-sidebar-inbox/summary.txt" \
       "$HOME/.tmux/claude-sidebar-inbox/status.json" "$HOME/.tmux/claude-sidebar-inbox/chat.json" \
-      "$HOME/.tmux/claude-sidebar-inbox/servers.json" "$HOME/.tmux/claude-sidebar-inbox/refresh.log"
+      "$HOME/.tmux/claude-sidebar-inbox/servers.json" "$HOME/.tmux/claude-sidebar-inbox/refresh.log" \
+      "$HOME/.tmux/claude-sidebar-inbox/sync-status.json" "$HOME/.tmux/claude-sidebar-inbox/sync.log"
 # Your scheduled tasks are kept, in case you install again.
 [ -f "$HOME/.tmux/claude-sidebar-schedules.json" ] &&
   echo "Kept your scheduled tasks in ~/.tmux/claude-sidebar-schedules.json."

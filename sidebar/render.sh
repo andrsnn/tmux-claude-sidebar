@@ -290,11 +290,13 @@ EOF
 
   # INBOX: counts by priority from inbox.py's summary, [↻] refreshes.
   line ""
-  ibnew="" ibtodo="" ibp0="" ibst="" ibat=""
+  ibnew="" ibtodo="" ibp0="" ibst="" ibat="" ibsync=""
   [ -f "$HOME/.tmux/claude-sidebar-inbox/summary.txt" ] &&
-    IFS='|' read -r ibnew ibtodo ibp0 ibst ibat < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
+    IFS='|' read -r ibnew ibtodo ibp0 ibst ibat ibsync < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
   if [ "$ibst" = running ]; then
     ibt="${ORANGE}↻ refreshing…${R}" ibn=13
+  elif [ "$ibst" = syncing ]; then
+    ibt="${ORANGE}⇅ syncing…${R}" ibn=10
   elif [ -z "$ibat" ] && [ "${ibnew:-0}${ibtodo:-0}" = 00 ]; then
     ibt="${GREY}press [↻] to fill${R}" ibn=17
   else
@@ -304,6 +306,10 @@ EOF
     if [ "${ibp0:-0}" != 0 ]; then tc="$BRED"; else tc=""; fi
     ibt="$ibt${tc}${ibtodo}${R} to do"
     ibn=$((ibn + ${#ibtodo} + 6))
+    # "⇅2": changes waiting for a sync to your task tracker (S in the inbox).
+    if [ "${ibsync:-0}" != 0 ] && [ $((inner - 18 - ibn - 2 - ${#ibsync})) -ge 0 ]; then
+      ibt="$ibt ${GREY}⇅${ibsync}${R}"; ibn=$((ibn + 2 + ${#ibsync}))
+    fi
   fi
   pad_ $((inner - 9 - 9 - ibn))
   line " ${CYAN}▤ INBOX${R} ${ibt}${P}${GREY}[${R}↻${GREY}][${R}open${GREY}]${R}"

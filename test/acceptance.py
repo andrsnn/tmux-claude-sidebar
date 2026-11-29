@@ -1373,8 +1373,9 @@ def inbox_checks(c, W):
     with open(os.path.join(stub, "claude"), "w") as f:
         f.write('#!/bin/sh\n{ echo "CALL"; printf "%%s\\n" "$@"; } >> %s\n'
                 'if [ "$1" = mcp ]; then echo "claude.ai Slack: https://mcp.example.com - ok - ✓ Connected"; exit 0; fi\n'
-                'case "$*" in *add_rules*) cat %s/chat.json ;; *json-schema*) sleep 3; cat %s/items.json ;;\n'
-                '  *) printf "%%s\\n" "$@" > %s/work-args; exec sleep 300 ;; esac\n' % (log, stub, stub, stub))
+                'case "$*" in *add_rules*) cat %s/chat.json ;; *\\"results\\"*) cat %s/sync.json ;;\n'
+                '  *json-schema*) sleep 3; cat %s/items.json ;;\n'
+                '  *) printf "%%s\\n" "$@" > %s/work-args; exec sleep 300 ;; esac\n' % (log, stub, stub, stub, stub))
     with open(os.path.join(stub, "opener"), "w") as f:
         f.write('#!/bin/sh\necho "$1" >> %s\n' % opened)
     for x in ("claude", "opener"):
@@ -1521,6 +1522,61 @@ def inbox_checks(c, W):
         check("inbox: files are private to you",
               all(os.stat(os.path.join(box, f)).st_mode & 0o777 == 0o600
                   for f in ("items.json", "prefs.json", "notes.json", "order.json", "manual.json")))
+
+        # Your task tracker: its sections in your to-do list, and a sync you look at first.
+        json.dump({"auto_refresh_minutes": 0}, open(os.path.join(box, "settings.json"), "w"))
+        T1, T2 = "https://example.com/asana/1", "https://example.com/asana/2"
+        items["items"] = [i for i in items["items"] if not i["id"].startswith("asana:")] + [
+            {"id": T1, "source": "task", "title": "Write the rollout plan", "group": "Platform > Doing",
+             "section": "Doing", "priority": "P2", "url": T1, "links": [PR]},
+            {"id": T2, "source": "task", "title": "Review access list", "group": "Security > Backlog",
+             "section": "Later", "priority": "P3", "url": T2}]
+        items["sources"] = [{"source": s_, "ok": True} for s_ in ("pr", "slack", "email", "task", "incident")]
+        items["my_sections"] = ["Doing", "Later"]
+        json.dump(items, open(os.path.join(stub, "items.json"), "w"))
+        json.dump({"results": [{"id": "c%d" % n, "ok": True} for n in range(1, 10)]},
+                  open(os.path.join(stub, "sync.json"), "w"))
+        json.dump({"at": time.time(), "names": ["claude.ai Slack", "claude.ai Asana"]},
+                  open(os.path.join(box, "servers.json"), "w"))
+        subprocess.run(["python3", "-I", py, "refresh"], env=env)
+        mine_id = jl("manual.json", [])[0]["id"]
+        M = "\u00a7"
+        check("inbox: a refresh brings your task list's sections into your to-do list",
+              order()[:1] == [M + "Doing"] and M + "Later" in order() and mine_id in order(), str(order()))
+        check("inbox: the PR a task links to is shown as that task (one row per thing)",
+              prefs().get(PR, {}).get("folded_into") == T1, str(prefs().get(PR)))
+        plan = subprocess.run(["python3", "-I", py, "sync"], env=env, capture_output=True, text=True).stdout
+        check("inbox: what a sync would change is listed (not done)",
+              "+ Create" in plan and '"Call the vendor"' in plan, plan)
+        check("inbox: the sidebar shows changes waiting for a sync",
+              wait(lambda: any("▤ INBOX" in l and "⇅" in l for l in sidebar_lines()), 4), "\n".join(sidebar_lines()))
+        c.buf = b""
+        c.prefix("I")
+        check("inbox: To do shows the sections", wait(lambda: b"Doing" in c.buf and b"Later" in c.buf, 4),
+              c.buf[-400:])
+        calls_before = open(log).read().count("CALL")
+        c.send("S")
+        check("inbox: S shows what a sync changes in Asana, before anything is done",
+              wait(lambda: b"Sync to Asana" in c.buf and b"Create" in c.buf, 3), c.buf[-400:])
+        time.sleep(0.5)
+        check("inbox: ...and nothing runs until you press Enter", open(log).read().count("CALL") == calls_before)
+        c.send("\r")
+        sst = os.path.join(box, "sync-status.json")
+        check("inbox: Enter makes the changes",
+              wait(lambda: os.path.exists(sst) and json.load(open(sst)).get("state") == "idle", 10)
+              and prefs().get(mine_id, {}).get("task_url"), str(prefs().get(mine_id)))
+        sync_call = [x for x in open(log).read().split("CALL\n") if '"results"' in x][-1].splitlines()
+        check("inbox: a sync may use only the Asana tools (no shell), never delete or comment",
+              sync_call[sync_call.index("--tools") + 1] == "" and sync_call[sync_call.index("--permission-mode") + 1] == "dontAsk"
+              and sync_call[sync_call.index("--allowedTools") + 1] == "mcp__claude_ai_Asana__*"
+              and sync_call[sync_call.index("--allowedTools") + 2] == "--disallowedTools"
+              and "mcp__claude_ai_Asana__*delete*" in sync_call and "mcp__claude_ai_Asana__*comment*" in sync_call,
+              "\n".join(sync_call[:40]))
+        check("inbox: afterwards there is nothing left to sync",
+              wait(lambda: b"Nothing to change" in c.buf, 3), c.buf[-300:])
+        c.send("\x1b")
+        c.send("\x1b")
+        time.sleep(0.4)
     finally:
         subprocess.run(["python3", "-I", py, "cancel"], env=tmux_env())
         if server_path:

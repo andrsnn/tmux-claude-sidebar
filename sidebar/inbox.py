@@ -8,6 +8,8 @@
     inbox.py auto                        refresh if auto refresh is on and due
     inbox.py summary                     rewrite the one-line summary for the sidebar
     inbox.py list                        your to-do list, then what is new (for scripts)
+    inbox.py sync [--apply]              what a sync to your task tracker would change
+                                         (--apply: make those changes)
 
 Two lists. "To do" is yours: you order it (J/K move, T moves to the top and
 pins), and nothing Claude finds ever moves it, except that something urgent
@@ -26,6 +28,17 @@ update, delete, comment, react, ...) are denied outright.
 What you tell it in the chat line becomes rules for one source or all of
 them ("PRs that only reach me through code owners are not relevant"); every
 refresh follows them. Press n to see them, grouped by source.
+
+Your task tracker (Asana by default; Jira or anything else with an MCP
+connector; or none) is synced both ways, but only writes when you say so.
+A refresh reads the tasks assigned to you and the sections of your own task
+list ("My tasks"); your to-do list shows those sections, and a task moved
+there in the tracker moves here too. S shows what a sync would change in
+the tracker: create a task for each to-do item that has none (unless one
+already exists for it), move tasks to the section you put them in, complete
+the ones you marked done. Nothing is written until you press Enter there,
+and then only with that tracker's tools, never deleting anything. Once you
+trust it, say "sync by itself" in the chat.
 
 Everything is kept on this computer, in ~/.tmux/claude-sidebar-inbox/.
 Python 3.7+, standard library only.
@@ -48,16 +61,19 @@ F = {k: os.path.join(DIR, v) for k, v in (
     ("items", "items.json"), ("prefs", "prefs.json"), ("notes", "notes.json"),
     ("order", "order.json"), ("manual", "manual.json"),
     ("chat", "chat.json"), ("status", "status.json"), ("settings", "settings.json"),
-    ("summary", "summary.txt"), ("servers", "servers.json"), ("log", "refresh.log"))}
+    ("summary", "summary.txt"), ("servers", "servers.json"), ("log", "refresh.log"),
+    ("sync", "sync.json"), ("syncstat", "sync-status.json"), ("synclog", "sync.log"))}
 PRIORITIES = ("P0", "P1", "P2", "P3")
-SOURCES = {"pr": "PR", "slack": "SLACK", "email": "EMAIL", "asana": "ASANA",
+# "task" is your task tracker (Asana, Jira, ...); it is shown by its name.
+SOURCES = {"pr": "PR", "slack": "SLACK", "email": "EMAIL", "task": "TASK",
            "incident": "INC", "mine": "MINE", "other": "OTHER"}
-TAB_ORDER = ("incident", "pr", "slack", "email", "asana", "mine", "other")
-TAB_NAMES = {"pr": "PRs", "slack": "Slack", "email": "Email", "asana": "Asana",
+TAB_ORDER = ("incident", "pr", "slack", "email", "task", "mine", "other")
+TAB_NAMES = {"pr": "PRs", "slack": "Slack", "email": "Email", "task": "Tasks",
              "incident": "Incidents", "mine": "Mine", "other": "Other"}
 RULE_SCOPES = {"all": "Everything", "pr": "Pull requests", "slack": "Slack", "email": "Email",
-               "asana": "Asana", "incident": "Incidents"}
-FETCHED = ("pr", "slack", "email", "asana", "incident")      # what a refresh gathers
+               "task": "Tasks", "incident": "Incidents"}
+FETCHED = ("pr", "slack", "email", "task", "incident")      # what a refresh gathers
+MARK = "\u00a7"             # "§Section" in your to-do order starts a section of your task list
 READ_WORDS = ("get", "list", "search", "read", "fetch", "find", "query", "view")
 WRITE_WORDS = ("post", "send", "create", "update", "delete", "remove", "add", "edit", "write",
                "set", "assign", "react", "comment", "reply", "archive", "merge", "close",
@@ -67,8 +83,19 @@ WRITE_WORDS = ("post", "send", "create", "update", "delete", "remove", "add", "e
                "forward", "label", "trash", "unsubscribe")
 GH_READ = ("gh search prs:*", "gh search issues:*", "gh pr list:*", "gh pr view:*",
            "gh pr status:*", "gh pr checks:*", "gh auth status:*")
-DEFAULT_SETTINGS = {"model": "sonnet", "chat_model": "haiku", "auto_refresh_minutes": 0}
+DEFAULT_SETTINGS = {"model": "sonnet", "chat_model": "haiku", "auto_refresh_minutes": 0,
+                    "tracker": "Asana",       # or "Jira", "Linear", ...; "none" turns it off
+                    "tracker_list": "",       # your own task list, if not Asana's "My tasks"
+                    "tracker_server": "",     # its MCP server, if the name does not say
+                    "sync": "manual",         # or "auto": sync by itself after it is due
+                    "new_section": ""}        # where new to-dos go (default: the first section)
 REFRESH_TIMEOUT = 600
+SYNC_TIMEOUT = 600
+AUTO_SYNC_EVERY = 15 * 60
+AUTO_SYNC_MAX = 15           # more changes than this wait for you to look (S)
+# A sync may use any tool of the tracker's server except these.
+SYNC_DENY = ("delete", "trash", "archive", "remove", "comment", "story", "post", "send",
+             "message", "share", "invite", "merge", "attach", "upload", "duplicate", "follower")
 
 ITEM_PROPS = {
     "id": {"type": "string"},
@@ -81,7 +108,10 @@ ITEM_PROPS = {
     "updated": {"type": "string"},
     "state": {"type": "string"},
     "priority": {"type": "string", "enum": list(PRIORITIES)},
-    "why": {"type": "string"}}
+    "why": {"type": "string"},
+    "section": {"type": "string"},
+    "links": {"type": "array", "items": {"type": "string"}},
+    "task_url": {"type": "string"}}
 ITEMS_SCHEMA = {
     "type": "object",
     "properties": {
@@ -91,8 +121,18 @@ ITEMS_SCHEMA = {
             "type": "object",
             "properties": {"source": {"type": "string", "enum": list(FETCHED)},
                            "ok": {"type": "boolean"}, "note": {"type": "string"}},
-            "required": ["source", "ok"]}}},
+            "required": ["source", "ok"]}},
+        "my_sections": {"type": "array", "items": {"type": "string"}}},
     "required": ["items", "sources"]}
+
+SYNC_SCHEMA = {
+    "type": "object",
+    "properties": {"results": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "ok": {"type": "boolean"},
+                       "task_url": {"type": "string"}, "note": {"type": "string"}},
+        "required": ["id", "ok"]}}},
+    "required": ["results"]}
 
 CHAT_SCHEMA = {
     "type": "object",
@@ -118,10 +158,16 @@ CHAT_SCHEMA = {
                 "status": {"type": "string", "enum": ["todo", "done", "dismissed", ""]},
                 "priority": {"type": "string", "enum": list(PRIORITIES) + [""]},
                 "pinned": {"type": "boolean"},
-                "snooze_days": {"type": "number"}},
+                "snooze_days": {"type": "number"},
+                "section": {"type": "string"},
+                "no_sync": {"type": "boolean"}},
             "required": ["id"]}},
         "refresh_now": {"type": "boolean"},
-        "auto_refresh_minutes": {"type": "integer"}},
+        "auto_refresh_minutes": {"type": "integer"},
+        "settings": {"type": "object", "properties": {
+            "tracker": {"type": "string"},
+            "sync": {"type": "string", "enum": ["manual", "auto"]},
+            "new_section": {"type": "string"}}}},
     "required": ["reply"]}
 
 REFRESH_PROMPT = """You are refreshing the user's work inbox: everything that needs their \
@@ -139,9 +185,7 @@ gh CLI, e.g. `gh search prs --review-requested=@me --state=open`.
 look unanswered, and items they saved for later.
 - email: unread or flagged mail from the last 3 days that asks the user \
 something or needs a reply. Skip newsletters, notifications and automated mail.
-- asana: tasks assigned to the user that are not done, with due date, \
-project and section.
-- incident: open incidents that involve the user (on call, assigned, paged).
+{task_source}- incident: open incidents that involve the user (on call, assigned, paged).
 Skip a source you have no tool for, and say so in "sources" (ok: false). \
 Give one "sources" entry for every source above.
 
@@ -158,13 +202,52 @@ today), P1 (today), P2 (this week), P3 (whenever). P0 goes straight onto \
 their to-do list, so use it sparingly.
 - why: why that priority, at most 12 words, specific.
 - who: the person or channel it is from or waiting on.
-- group: for Asana "Project > Section"; for Slack the channel or "DM"; for \
+- group: for tasks "Project > Section"; for Slack the channel or "DM"; for \
 pull requests the repository; for email the sender's domain.
 - kind: e.g. "review requested", "team review", "my PR", "draft", "mention", \
 "DM", "task", "email", "incident".
 - state: 1 to 3 words, e.g. "CI failing", "due tomorrow", "unanswered".
 - updated: ISO 8601 time of the last activity, if known.
 - url: a link to open it, if there is one.
+{task_fields}"""
+
+TASK_SOURCE = """- task: tasks in {tracker} assigned to the user that are not done, with \
+due date, project and section. kind "assigned to you" if someone else \
+assigned it in the last 7 days (who: who assigned it), else "task".
+"""
+
+TASK_FIELDS = """- section (tasks only): the section of the user's own task list \
+({tasklist}) the task is in.
+- links (tasks only): the URLs in the task (pull requests, Slack threads, \
+docs), so the same thing is not listed twice.
+- task_url (everything else): if a task in {tracker} already covers this \
+exact thing (it links to it, or is clearly the same work), that task's URL.
+Also return "my_sections": the sections of the user's own task list \
+({tasklist}), in order, even empty ones.
+"""
+
+SYNC_PROMPT = """You are updating the user's {tracker} for them, from their to-do list. \
+It is {now}. Make exactly the changes below and nothing else: do not touch \
+other tasks or other fields, never delete, never comment, never message \
+anyone. Their own task list is {tasklist}.
+
+- create: create a task assigned to the user, titled "title", in the section \
+"section" of their own task list. Put the link (if any), "why" and the line \
+"Inbox id: <item>" in its description. Before creating, search for an open \
+task for the same thing (the same link, the same "Inbox id", or, without a \
+link, the same title); if there is one, do not create another: return its \
+URL, with note "already there", and if it is the user's, move it to that \
+section.
+- move: move the task (task) to the section "section" of their own task list.
+- complete: mark the task (task) complete.
+
+If a section does not exist, do not create it: leave that change undone \
+(ok: false, with a note). Return one result per change, by its id: ok, \
+task_url (the task's URL; for create, the new or existing task), and a note \
+of at most 12 words when something was not as expected.
+
+Changes (JSON):
+{changes}
 """
 
 CHAT_PROMPT = """You help the user run their work inbox: a to-do list they order \
@@ -185,17 +268,24 @@ for the next refresh. Apply it now to matching items with "updates": status \
 they ask to drop one, use "remove_rules" with its number.
 - When they ask about the items, answer from the lists in "reply".
 - Set refresh_now when they ask for a refresh, or when a new rule needs data \
-the lists do not have yet (e.g. a new Asana project or source). Set \
+the lists do not have yet (e.g. a new project or source). Set \
 auto_refresh_minutes only when they ask how often it refreshes by itself \
 (0 = only when asked).
-Never reorder their to-do list yourself. Keep "reply" to one or two short \
-plain sentences.
+- Their to-do list is in the sections of their task list ({tracker}). To \
+put an item in a section, use "updates" with "section" (one of: {sections}). \
+When they say something should never become a task, use no_sync. Change \
+"settings" only when they ask: tracker (the tool their tasks are in, "none" \
+to turn it off), sync ("auto" to sync by itself, "manual" to only sync when \
+they press S), new_section (where new to-dos go).
+You never change {tracker} yourself: they press S in the inbox to see and \
+apply a sync. Never reorder their to-do list yourself. Keep "reply" to one \
+or two short plain sentences.
 
 Rules so far:
 {rules}
-Refreshes by itself every {auto} minutes (0 = only when asked).
+Refreshes by itself every {auto} minutes (0 = only when asked). Sync: {sync}.
 
-To do (their order; id | source | priority | title | who | group | state):
+To do (their order; id | source | priority | title | who | group | state | section):
 {todo}
 New (not triaged yet):
 {new}
@@ -227,6 +317,31 @@ def settings():
     return s
 
 
+def tracker(cfg=None):
+    """Your task tracker's name ("Asana", "Jira", ...), or "" when it is off."""
+    t = " ".join(str((cfg or settings()).get("tracker") or "").split())[:40]
+    return "" if t.lower() in ("", "none", "off", "no") else t[:1].upper() + t[1:]
+
+
+def tasklist(cfg=None):
+    cfg = cfg or settings()
+    t = tracker(cfg)
+    return cfg.get("tracker_list") or ('"My tasks"' if t.lower() == "asana" else "the user's own tasks")
+
+
+def src_label(src, tname):
+    """The short source label in the table."""
+    return (tname.upper()[:5] or "TASK") if src == "task" else SOURCES.get(src, "OTHER")
+
+
+def tab_name(src, tname):
+    return (tname or "Tasks") if src == "task" else TAB_NAMES.get(src, src)
+
+
+def norm_source(src):
+    return "task" if src == "asana" else src        # before trackers other than Asana
+
+
 def tmux(*args):
     r = subprocess.run(["tmux"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return r.stdout.decode("utf-8", "replace").rstrip("\n")
@@ -237,7 +352,8 @@ def rules():
     out = []
     for r in load("notes", []):
         if isinstance(r, dict) and r.get("text"):
-            out.append({"source": r.get("source") if r.get("source") in RULE_SCOPES else "all",
+            src = norm_source(r.get("source"))
+            out.append({"source": src if src in RULE_SCOPES else "all",
                         "text": r["text"], "at": r.get("at", 0)})
     return out
 
@@ -257,9 +373,45 @@ def all_items():
     return load("items", {}).get("items", []) + load("manual", [])
 
 
+def is_mark(k):
+    return isinstance(k, str) and k.startswith(MARK)
+
+
+def sections_in(order):
+    return [k[1:] for k in order if is_mark(k)]
+
+
+def blocks(order):
+    """[(section or None, [ids])] in order; None holds what is above the first section."""
+    out = [(None, [])]
+    for k in order:
+        if is_mark(k):
+            out.append((k[1:], []))
+        else:
+            out[-1][1].append(k)
+    return out
+
+
+def unblock(bl):
+    order = list(bl[0][1]) if bl and bl[0][0] is None else []
+    for sec, ids in bl:
+        if sec is not None:
+            order += [MARK + sec] + ids
+    return order
+
+
+def default_section(secs, cfg=None):
+    want = (cfg or settings()).get("new_section") or ""
+    for s_ in secs:
+        if s_.lower() == want.lower():
+            return s_
+    return secs[0] if secs else None
+
+
 def decorate(it, prefs):
     p = prefs.get(it.get("id"), {})
     it = dict(it)
+    it["source"] = norm_source(it.get("source"))
     if p.get("priority") in PRIORITIES:
         it["priority"], it["by_you"] = p["priority"], True
     if it.get("priority") not in PRIORITIES:
@@ -267,23 +419,41 @@ def decorate(it, prefs):
     if it.get("source") not in SOURCES:
         it["source"] = "other"
     it["pinned"] = bool(p.get("pinned"))
+    if p.get("task_url"):
+        it["task_url"] = p["task_url"]
+    if p.get("no_sync"):
+        it["no_sync"] = True
     return it
 
 
 def board(items, prefs, order, now=None):
-    """(to do, new). To do follows your order, pinned ones first; new is by
-    priority then most recent. Done, not relevant and snoozed are left out."""
+    """(to do, new). To do follows your order, by section of your task list,
+    pinned ones first in each; new is by priority then most recent. Done, not
+    relevant, snoozed, and what a task already covers are left out."""
     now = now or time.time()
     by_id = {i.get("id"): i for i in items if i.get("id")}
     hide = {k for k, p in prefs.items()
-            if p.get("status") in ("done", "dismissed") or p.get("snooze_until", 0) > now}
-    todo_ids = [k for k in order if k in by_id and k not in hide]
-    todo = [decorate(by_id[k], prefs) for k in todo_ids]
-    todo = [i for i in todo if i["pinned"]] + [i for i in todo if not i["pinned"]]
+            if p.get("status") in ("done", "dismissed") or p.get("snooze_until", 0) > now
+            or p.get("folded_into") in by_id}
+    also = {}
+    for k, p in prefs.items():
+        if p.get("folded_into") in by_id and k in by_id:
+            also.setdefault(p["folded_into"], by_id[k])
+    todo, todo_ids = [], set()
+    for sec, ids in blocks(order):
+        rows = [decorate(by_id[k], prefs) for k in ids if k in by_id and k not in hide and k not in todo_ids]
+        todo_ids.update(i["id"] for i in rows)
+        for i in [i for i in rows if i["pinned"]] + [i for i in rows if not i["pinned"]]:
+            i["in_section"] = sec
+            todo.append(i)
     for n, i in enumerate(todo):
         i["list"], i["pos"] = "todo", n + 1
-    inlist = set(todo_ids)
-    new = [decorate(i, prefs) for k, i in by_id.items() if k not in inlist and k not in hide]
+    new = [decorate(i, prefs) for k, i in by_id.items() if k not in todo_ids and k not in hide]
+    for i in todo + new:
+        x = also.get(i["id"])
+        if x:
+            i["also_url"], i["also_title"] = x.get("url", ""), x.get("title", "")
+            i["state"] = i.get("state") or x.get("state", "")
     new.sort(key=lambda i: (PRIORITIES.index(i["priority"]), -parse_time(i.get("updated"))))
     for i in new:
         i["list"] = "new"
@@ -310,17 +480,30 @@ def project_of(it):
     return re.split(r"\s*(?:>|›|/)\s*", g, maxsplit=1)[0].strip() if g else ""
 
 
-def views(todo, new):
-    """[(label, rows)]: To do, New, then every source and Asana project
+def views(todo, new, tname="Asana"):
+    """[(label, rows)]: To do, New, then every source and tracker project
     (your to-do items first, in your order, then the new ones)."""
     both = todo + new
     out = [("To do", todo), ("New", new)]
     for src in TAB_ORDER:
         rows = [i for i in both if i["source"] == src]
         if rows:
-            out.append((TAB_NAMES[src], rows))
-    for proj in sorted({project_of(i) for i in both if i["source"] == "asana"} - {""}):
-        out.append(("Asana: " + proj, [i for i in both if i["source"] == "asana" and project_of(i) == proj]))
+            out.append((tab_name(src, tname), rows))
+    for proj in sorted({project_of(i) for i in both if i["source"] == "task"} - {""}):
+        out.append(("%s: %s" % (tname or "Tasks", proj),
+                    [i for i in both if i["source"] == "task" and project_of(i) == proj]))
+    return out
+
+
+def with_headers(todo, secs):
+    """The to-do rows with a header row before each section (even empty ones)."""
+    if not secs:
+        return todo
+    out = [i for i in todo if i.get("in_section") is None]
+    for s_ in secs:
+        rows = [i for i in todo if i.get("in_section") == s_]
+        out.append({"header": s_, "count": len(rows)})
+        out += rows
     return out
 
 
@@ -330,8 +513,10 @@ def write_summary():
     st = load("status", {})
     state = "running" if refreshing(st) else ("error" if st.get("error") else "")
     p0 = sum(1 for i in todo if i["priority"] == "P0")
+    if syncing():
+        state = state or "syncing"
     line = "|".join([str(len(new)), str(len(todo)), str(p0), state,
-                     str(load("items", {}).get("refreshed_at", ""))])
+                     str(load("items", {}).get("refreshed_at", "")), str(len(sync_plan()))])
     os.makedirs(DIR, exist_ok=True)
     tmp = F["summary"] + ".tmp"
     with open(tmp, "w") as f:
@@ -354,9 +539,11 @@ def set_pref(item_id, **kv):
     save("prefs", prefs)
 
 
-def accept(item_id, urgent=False):
-    """Onto your to-do list. Urgent: right below what you pinned. Otherwise
-    after the last item of the same or higher priority (your order is kept)."""
+def accept(item_id, urgent=False, section=None):
+    """Onto your to-do list. Urgent: right below what you pinned (in the first
+    section). Otherwise after the last item of the same or higher priority, in
+    its section of your task list (a task: where it is; else where new to-dos
+    go). Your order is kept."""
     order = [k for k in load("order", []) if k != item_id]
     prefs = load("prefs", {})
     p = prefs.get(item_id, {})
@@ -366,26 +553,65 @@ def accept(item_id, urgent=False):
     by_id = {i.get("id"): i for i in all_items()}
     if item_id not in by_id:
         return
-    if urgent:
-        order.insert(0, item_id)          # pinned ones are shown above it anyway
+    it = decorate(by_id[item_id], prefs)
+    secs = sections_in(order)
+    if secs:
+        if section not in secs:
+            section = secs[0] if urgent else (
+                it.get("section") if it["source"] == "task" and it.get("section") in secs
+                else default_section(secs))
+        start = order.index(MARK + section) + 1
+        end = next((n for n in range(start, len(order)) if is_mark(order[n])), len(order))
     else:
-        rank = PRIORITIES.index(decorate(by_id[item_id], prefs)["priority"])
-        pos = 0
-        for n, k in enumerate(order):
+        start, end = 0, len(order)
+    pos = start
+    if not urgent:
+        rank = PRIORITIES.index(it["priority"])
+        for n in range(start, end):
+            k = order[n]
             if k in by_id and PRIORITIES.index(decorate(by_id[k], prefs)["priority"]) <= rank:
                 pos = n + 1
-        order.insert(pos, item_id)
+    order.insert(pos, item_id)            # pinned ones are shown above it anyway
     save("order", order)
 
 
+def place(item_id, section):
+    """Into a section of your to-do list (onto the list if it was not)."""
+    if MARK + section not in load("order", []):
+        return False
+    set_pref(item_id, pinned=None)
+    accept(item_id, section=section)
+    return True
+
+
 def move(item_id, delta):
-    """Move up (-1) or down (+1) among the to-do items you can see."""
+    """Move up (-1) or down (+1) among the to-do items you can see. Past the
+    first or last one of a section, it goes into the next section."""
     todo, _, _, _, order = current()
     ids = [i["id"] for i in todo]
     if item_id not in ids:
         return
     n = ids.index(item_id)
-    m = max(0, min(len(ids) - 1, n + delta))
+    me = todo[n]
+    secs = sections_in(order)
+    sec = me.get("in_section")
+    m = n + delta
+    if secs and (m < 0 or m >= len(ids) or todo[m].get("in_section") != sec):
+        # Over a section line: to the end of the one above, or the top of the one below.
+        k = secs.index(sec) + delta if sec in secs else (0 if delta > 0 else -1)
+        if not 0 <= k < len(secs):
+            return
+        order.remove(item_id)
+        if delta < 0:
+            nxt = MARK + secs[k + 1]
+            order.insert(order.index(nxt), item_id)
+        else:
+            order.insert(order.index(MARK + secs[k]) + 1, item_id)
+        save("order", order)
+        if me["pinned"]:
+            set_pref(item_id, pinned=None)
+        return
+    m = max(0, min(len(ids) - 1, m))
     if m == n:
         return
     other = ids[m]
@@ -402,22 +628,30 @@ def move(item_id, delta):
 def to_top(item_id):
     """Top of your to-do list, pinned there: nothing new goes above it."""
     order = [k for k in load("order", []) if k != item_id]
-    order.insert(0, item_id)
+    secs = sections_in(order)
+    order.insert(order.index(MARK + secs[0]) + 1 if secs else 0, item_id)
     save("order", order)
     set_pref(item_id, pinned=True, status=None)
 
 
-def merge_refresh(new_items, sources, now=None):
+def merge_refresh(new_items, sources, now=None, sections=None):
     """Store a refresh: sources that failed keep what they had; anything
-    urgent and new goes onto your to-do list, below what you pinned."""
+    urgent and new goes onto your to-do list, below what you pinned. With
+    the sections of your task list: keep them in your to-do list, fold what
+    a task already covers into that task, and follow tasks moved there."""
     now = now or time.time()
-    old = load("items", {}).get("items", [])
+    old = [dict(i, source=norm_source(i.get("source"))) for i in load("items", {}).get("items", [])]
     ok = {s.get("source") for s in sources if s.get("ok")}
     kept = [i for i in old if i.get("source") not in ok]          # not read this time
     fresh_ids = {i["id"] for i in new_items}
     items = new_items + [i for i in kept if i.get("id") not in fresh_ids]
-    known = {i.get("id") for i in old}
+    known = {i.get("id"): i for i in old}
     save("items", {"refreshed_at": int(now), "items": items, "sources": sources})
+    if tracker():
+        if "task" in ok and isinstance(sections, list):
+            set_sections(sections, items)
+        fold(items)
+        follow_tracker(new_items, known)
     prefs, order = load("prefs", {}), load("order", [])
     for it in new_items:
         k = it["id"]
@@ -438,7 +672,106 @@ def prune(ids, now=None):
         elif now - prefs[k].setdefault("gone_since", now) > 7 * 86400:
             del prefs[k]
     save("prefs", prefs)
-    save("order", [k for k in load("order", []) if k in ids or k in prefs])
+    save("order", [k for k in load("order", []) if k in ids or k in prefs or is_mark(k)])
+
+
+def set_sections(names, items):
+    """Your to-do list gets the sections of your task list, in its order.
+    What was in a section that is gone moves to the one above; what was in
+    no section goes to its task's section, or where new to-dos go."""
+    names = [n for n in dict.fromkeys(" ".join(str(x).split())[:80] for x in names) if n]
+    if not names:
+        return
+    order = load("order", [])
+    by_id = {i.get("id"): i for i in items}
+    bl = blocks(order)
+    loose, kept, last = list(bl[0][1]), {}, None
+    for sec, ids in bl[1:]:
+        if sec in names:
+            kept[sec], last = list(ids), sec
+        elif last:
+            kept[last] += ids
+        else:
+            loose += ids
+    new_bl = [(n, kept.get(n, [])) for n in names]
+    target = dict(new_bl)
+    dflt = default_section(names)
+    for k in loose:
+        it = by_id.get(k, {})
+        task = norm_source(it.get("source")) == "task" and it.get("section") in target
+        target[it["section"] if task else dflt].append(k)
+    save("order", unblock([(None, [])] + new_bl))
+
+
+def same_link(a, b):
+    n = lambda u: str(u or "").strip().rstrip("/").lower()
+    return bool(n(a)) and n(a) == n(b)
+
+
+def fold(items):
+    """One row per thing: something a task covers (the task links to it, or a
+    sync made a task for it) is shown as that task, which takes its place in
+    your to-do list."""
+    prefs, order = load("prefs", {}), load("order", [])
+    tasks = [i for i in items if norm_source(i.get("source")) == "task"]
+    changed = False
+    for x in items + load("manual", []):
+        k = x.get("id")
+        if not k or norm_source(x.get("source")) == "task":
+            continue
+        p = prefs.get(k, {})
+        if p.get("folded_into"):
+            continue
+        claim = p.get("task_url") or x.get("task_url")
+        t = next((t for t in tasks
+                  if (claim and (same_link(claim, t.get("url")) or same_link(claim, t.get("id"))))
+                  or any(same_link(x.get("url"), u) for u in t.get("links", []) or [])), None)
+        if not t:
+            continue
+        tk, changed = t["id"], True
+        p["folded_into"] = tk
+        prefs[k] = p
+        tp = prefs.setdefault(tk, {})
+        for f in ("pinned", "priority"):
+            if f in p and f not in tp:
+                tp[f] = p[f]
+        if k in order:
+            if tk in order:
+                order.remove(k)
+            else:
+                order[order.index(k)] = tk
+    if changed:
+        save("prefs", prefs)
+        save("order", order)
+
+
+def follow_tracker(new_items, known):
+    """A task moved to another section in the tracker moves here too (the
+    tracker changed it last). One seen for the first time sits where it is."""
+    order = load("order", [])
+    secs = sections_in(order)
+    if not secs:
+        return
+    for it in new_items:
+        k, sec = it["id"], it.get("section")
+        if norm_source(it.get("source")) != "task" or k not in order or sec not in secs:
+            continue
+        before = known.get(k, {}).get("section")
+        here = section_of(order, k)
+        if here != sec and (before is None or before != sec):
+            order.remove(k)
+            order.insert(order.index(MARK + sec) + 1, k)
+    save("order", order)
+
+
+def section_of(order, k):
+    sec = None
+    for x in order:
+        if is_mark(x):
+            sec = x[1:]
+        elif x == k:
+            return sec
+    return None
 
 
 def add_mine(title, url="", who="", priority="P2", why=""):
@@ -511,8 +844,8 @@ def claude_env():
     return env
 
 
-def refreshing(st=None):
-    st = st if st is not None else load("status", {})
+def running_job(key, st=None):
+    st = st if st is not None else load(key, {})
     if st.get("state") != "running":
         return False
     try:
@@ -520,6 +853,14 @@ def refreshing(st=None):
         return True
     except (OSError, ValueError):
         return False
+
+
+def refreshing(st=None):
+    return running_job("status", st)
+
+
+def syncing(st=None):
+    return running_job("syncstat", st)
 
 
 def extract_json(text):
@@ -538,16 +879,22 @@ def extract_json(text):
 
 
 def clean_item(i):
-    keep = ("id", "source", "kind", "group", "title", "url", "who", "updated", "state", "priority", "why")
+    keep = ("id", "source", "kind", "group", "title", "url", "who", "updated", "state", "priority",
+            "why", "section", "task_url")
     out = {k: " ".join(str(i.get(k, "")).split())[:300] for k in keep if i.get(k) not in (None, "")}
-    if out.get("url") and not re.match(r"^https?://", out["url"]):
-        out.pop("url")
+    for k in ("url", "task_url"):
+        if out.get(k) and not re.match(r"^https?://", out[k]):
+            out.pop(k)
+    links = [" ".join(str(u).split())[:300] for u in (i.get("links") or []) if isinstance(u, str)]
+    links = [u for u in links if re.match(r"^https?://", u)][:10]
+    if links:
+        out["links"] = links
     return out
 
 
-def refresh(background):
-    if refreshing():
-        return "already refreshing"
+def job(key, fn, background):
+    """Run fn() (returns an error message or "") with its state in the file
+    key; in the background: in a process group of its own, so it can be stopped."""
     if background:
         if os.fork():
             return ""
@@ -560,18 +907,29 @@ def refresh(background):
     st = {"state": "running", "pid": os.getpid(), "started": int(time.time())}
     if background:
         st["pgid"] = os.getpgrp()          # its own group: cancel stops Claude too
-    save("status", st)
+    save(key, st)
     write_summary()
-    signal.signal(signal.SIGTERM, lambda *a: (_finish(""), os._exit(0)))   # stopped on purpose
-    err = run_refresh()
-    _finish(err)
+    signal.signal(signal.SIGTERM, lambda *a: (_finish(key, ""), os._exit(0)))   # stopped on purpose
+    try:
+        err = fn()
+    except Exception as e:                 # keep the state file honest
+        err = "%s: %s" % (type(e).__name__, e)
+    _finish(key, err)
     if background:
         os._exit(0)
     return err
 
 
-def _finish(err):
-    save("status", {"state": "idle", "finished": int(time.time()), "error": err})
+def refresh(background):
+    if refreshing():
+        return "already refreshing"
+    if syncing():
+        return "a sync is running"
+    return job("status", run_refresh, background)
+
+
+def _finish(key, err):
+    save(key, {"state": "idle", "finished": int(time.time()), "error": err})
     write_summary()
 
 
@@ -588,13 +946,23 @@ def cancel():
 
 
 def auto():
-    """Called by the scheduler every pass: refresh if it is time."""
-    mins = settings().get("auto_refresh_minutes") or 0
-    if mins <= 0 or refreshing():
+    """Called by the scheduler every pass: refresh if it is time; with auto
+    sync on, sync if it is time and the changes are few."""
+    cfg = settings()
+    if refreshing() or syncing():
         return
+    mins = cfg.get("auto_refresh_minutes") or 0
     last = max(load("items", {}).get("refreshed_at", 0), load("status", {}).get("started", 0))
-    if time.time() - last >= mins * 60:
+    if mins > 0 and time.time() - last >= mins * 60:
         refresh(True)
+        return
+    if cfg.get("sync") != "auto" or not tracker(cfg):
+        return
+    if time.time() - load("syncstat", {}).get("started", 0) < AUTO_SYNC_EVERY:
+        return
+    plan = sync_plan()
+    if plan and len(plan) <= AUTO_SYNC_MAX:
+        sync_start(plan, True, auto_=True)
 
 
 def refresh_prompt(now=None):
@@ -615,7 +983,12 @@ def refresh_prompt(now=None):
     p = ("Ids from the last refresh, reuse them for the same things:\n" +
          "".join("- %s\n" % i.get("id") for i in items[:80]) + "\n") if items else ""
     when = datetime.fromtimestamp(now or time.time()).strftime("%A %Y-%m-%d %H:%M")
-    return REFRESH_PROMPT.format(now=when, rules=r, dismissed=d, previous=p)
+    cfg = settings()
+    t = tracker(cfg)
+    return REFRESH_PROMPT.format(
+        now=when, rules=r, dismissed=d, previous=p,
+        task_source=TASK_SOURCE.format(tracker=t) if t else "",
+        task_fields=TASK_FIELDS.format(tracker=t, tasklist=tasklist(cfg)) if t else "")
 
 
 def run_refresh():
@@ -647,11 +1020,178 @@ def run_refresh():
         return "Claude did not return a list (see %s)" % F["log"]
     items = [clean_item(i) for i in data["items"] if isinstance(i, dict) and i.get("id")]
     for i in items:
-        if i.get("source") not in FETCHED:
+        i["source"] = norm_source(i.get("source"))
+        if i["source"] not in FETCHED:
             i["source"] = "other"
     sources = [s for s in data.get("sources", []) if isinstance(s, dict) and s.get("source") in FETCHED]
-    merge_refresh(items, sources)
+    sections = data.get("my_sections")
+    merge_refresh(items, sources, sections=sections if isinstance(sections, list) else None)
     return ""
+
+
+# ---- sync to your task tracker -----------------------------------------------------
+
+def task_of(it, prefs):
+    """The URL (or id) of the task an item is, or is linked to; "" if none."""
+    if norm_source(it.get("source")) == "task":
+        return it.get("url") or it.get("id", "")
+    return prefs.get(it.get("id"), {}).get("task_url", "")
+
+
+def sync_plan(state=None):
+    """What a sync would change in your task tracker, from your to-do list:
+    [{id, op: create|move|complete, item, title, section, task, url, why}]."""
+    cfg = settings()
+    if not tracker(cfg):
+        return []
+    todo, _, items, prefs, order = state or current()
+    secs = sections_in(order)
+    plan = []
+    for it in todo:
+        k = it["id"]
+        if prefs.get(k, {}).get("no_sync"):
+            continue
+        sec = it.get("in_section") or ""
+        if it["source"] == "task":
+            if sec and it.get("section") != sec:
+                plan.append({"op": "move", "item": k, "title": it.get("title", ""),
+                             "section": sec, "task": task_of(it, prefs)})
+        elif not prefs.get(k, {}).get("task_url"):
+            plan.append({"op": "create", "item": k, "title": it.get("title", ""),
+                         "section": sec or (default_section(secs, cfg) or ""),
+                         "url": it.get("url", ""), "why": it.get("why", ""),
+                         "priority": it["priority"]})
+    by_id = {i.get("id"): i for i in items}
+    for k, p in prefs.items():
+        it = by_id.get(k)
+        if (it and p.get("status") == "done" and not p.get("task_done") and not p.get("no_sync")
+                and task_of(it, prefs) and not p.get("folded_into")):
+            plan.append({"op": "complete", "item": k, "title": it.get("title", ""),
+                         "task": task_of(it, prefs)})
+    for n, c in enumerate(plan):
+        c["id"] = "c%d" % (n + 1)
+    return plan
+
+
+def describe(c, tname):
+    t = '"%s"' % clip(c.get("title", ""), 70)
+    if c["op"] == "create":
+        return "+ Create %s in %s" % (t, c.get("section") or tname)
+    if c["op"] == "move":
+        return "→ Move %s to %s" % (t, c.get("section"))
+    return "✓ Complete %s" % t
+
+
+def tracker_server(servers, cfg=None):
+    """The MCP server your tracker's tools come from: tracker_server if set,
+    else the one whose name says it (Jira also: Atlassian)."""
+    cfg = cfg or settings()
+    if cfg.get("tracker_server"):
+        return cfg["tracker_server"]
+    t = tracker(cfg).lower()
+    if not t:
+        return ""
+    names = [t] + (["atlassian"] if t == "jira" else [])
+    return next((s_ for s_ in servers if any(n in s_.lower() for n in names)), "")
+
+
+def sync_permission_args(server):
+    """Only the tracker's tools, none of the built-in ones, and nothing that
+    deletes, comments or messages (deny beats allow)."""
+    p = tool_prefix(server)
+    return (["--permission-mode", "dontAsk", "--tools", "", "--allowedTools", "mcp__%s__*" % p,
+             "--disallowedTools"] + ["mcp__%s__*%s*" % (p, w) for w in SYNC_DENY])
+
+
+def sync_prompt(changes, now=None):
+    cfg = settings()
+    rows = [{k: c[k] for k in ("id", "op", "item", "title", "section", "task", "url", "why") if c.get(k)}
+            for c in changes]
+    return SYNC_PROMPT.format(tracker=tracker(cfg), tasklist=tasklist(cfg),
+                              now=datetime.fromtimestamp(now or time.time()).strftime("%A %Y-%m-%d %H:%M"),
+                              changes=json.dumps(rows, indent=1, ensure_ascii=False))
+
+
+def run_sync(changes, auto_=False):
+    """One sync, in this process: make the changes, keep what happened."""
+    exe = shutil.which("claude")
+    if not exe:
+        return "claude is not on PATH"
+    cfg = settings()
+    server = tracker_server(mcp_servers(exe), cfg)
+    if not server:
+        return "no MCP server for %s (set tracker_server in %s)" % (tracker(cfg), F["settings"])
+    args = [exe, "-p", "--model", cfg["model"], "--no-session-persistence",
+            "--settings", '{"disableAllHooks": true}', "--json-schema", json.dumps(SYNC_SCHEMA)]
+    args += sync_permission_args(server) + ["--", sync_prompt(changes)]
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=SYNC_TIMEOUT, cwd=HOME, env=claude_env())
+    except subprocess.TimeoutExpired:
+        record_sync(changes, [], auto_, "it took over %d minutes" % (SYNC_TIMEOUT // 60))
+        return "the sync took over %d minutes" % (SYNC_TIMEOUT // 60)
+    except OSError as e:
+        return str(e)
+    try:
+        with open(F["synclog"], "w") as f:
+            f.write(r.stderr.decode("utf-8", "replace")[-4000:])
+    except OSError:
+        pass
+    data = extract_json(r.stdout.decode("utf-8", "replace"))
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        record_sync(changes, [], auto_, "no answer")
+        return "Claude did not say what it changed (see %s)" % F["synclog"]
+    return record_sync(changes, data["results"], auto_)
+
+
+def record_sync(changes, results, auto_=False, err="", now=None):
+    """Keep what a sync did: a created (or found) task is linked to its
+    to-do item, a move is the task's section now, a completed task is not
+    completed again. What failed stays in the next plan."""
+    now = now or time.time()
+    by = {c["id"]: c for c in changes}
+    done, failed = 0, []
+    items = load("items", {})
+    for r in results:
+        c = by.get(r.get("id")) if isinstance(r, dict) else None
+        if not c:
+            continue
+        note = " ".join(str(r.get("note", "")).split())[:120]
+        if not r.get("ok"):
+            failed.append("%s: %s" % (c.get("title", "")[:40], note or "not done"))
+            continue
+        done += 1
+        url = str(r.get("task_url") or "")
+        url = url if re.match(r"^https?://", url) else ""
+        if c["op"] == "create":
+            set_pref(c["item"], task_url=url or "created")
+        elif c["op"] == "move":
+            for i in items.get("items", []):
+                if i.get("id") == c["item"]:
+                    i["section"] = c["section"]
+        elif c["op"] == "complete":
+            set_pref(c["item"], task_done=True)
+    if items:
+        save("items", items)
+    missing = len([c for c in changes if c["id"] not in {r.get("id") for r in results if isinstance(r, dict)}])
+    hist = load("sync", [])
+    hist.append({"at": int(now), "auto": bool(auto_), "asked": len(changes), "done": done,
+                 "failed": failed[:10], "missing": missing, "error": err,
+                 "changes": [describe(c, "") for c in changes][:40]})
+    save("sync", hist[-30:])
+    if failed or missing:
+        return "%d of %d done%s" % (done, len(changes), (": " + failed[0]) if failed else "")
+    return ""
+
+
+def sync_start(changes, background, auto_=False):
+    if not changes:
+        return "nothing to sync"
+    if syncing():
+        return "already syncing"
+    if refreshing():
+        return "a refresh is running; sync when it is done"
+    return job("syncstat", lambda: run_sync(changes, auto_), background)
 
 
 # ---- chat -----------------------------------------------------------------------
@@ -662,14 +1202,18 @@ def chat(message):
     if not exe:
         return "Claude Code (claude) is not on PATH."
     cfg = settings()
-    todo, new, _, _, _ = current()
-    row = lambda i: "%s | %s | %s | %s | %s | %s | %s" % (
+    todo, new, _, _, order = current()
+    row = lambda i: "%s | %s | %s | %s | %s | %s | %s | %s" % (
         i["id"], i["source"], i["priority"], i.get("title", "")[:120], i.get("who", ""),
-        i.get("group", ""), i.get("state", ""))
+        i.get("group", ""), i.get("state", ""), i.get("in_section") or "")
     rs = rules()
+    t = tracker(cfg)
     system = CHAT_PROMPT.format(
         rules="".join("%d. [%s] %s\n" % (n + 1, x["source"], x["text"]) for n, x in enumerate(rs)) or "(none)\n",
         auto=cfg["auto_refresh_minutes"],
+        tracker=t or "none, turned off",
+        sections=", ".join('"%s"' % x for x in sections_in(order)) or "none yet",
+        sync=("by itself (auto)" if cfg.get("sync") == "auto" else "only when they press S") if t else "off",
         todo="\n".join(row(i) for i in todo[:100]) or "(empty)",
         new="\n".join(row(i) for i in new[:100]) or "(empty)")
     try:
@@ -726,10 +1270,24 @@ def apply_chat(data, now=None):
             set_pref(k, pinned=True if u["pinned"] else None)
         if u.get("snooze_days"):
             set_pref(k, snooze_until=int(now + float(u["snooze_days"]) * 86400))
+        if u.get("section"):
+            sec = next((x for x in sections_in(load("order", [])) if x.lower() == str(u["section"]).lower()), "")
+            if sec:
+                place(k, sec)
+        if "no_sync" in u:
+            set_pref(k, no_sync=True if u["no_sync"] else None)
+    cfg = load("settings", {})
     mins = data.get("auto_refresh_minutes")
     if isinstance(mins, int) and mins >= 0:
-        cfg = load("settings", {})
         cfg["auto_refresh_minutes"] = mins
+    new = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    if isinstance(new.get("tracker"), str) and new["tracker"].strip():
+        cfg["tracker"] = " ".join(new["tracker"].split())[:40]
+    if new.get("sync") in ("manual", "auto"):
+        cfg["sync"] = new["sync"]
+    if isinstance(new.get("new_section"), str):
+        cfg["new_section"] = " ".join(new["new_section"].split())[:80]
+    if cfg != load("settings", {}):
         save("settings", cfg)
     if data.get("refresh_now"):
         refresh(True)
@@ -746,10 +1304,12 @@ def tomorrow_morning(now=None):
 def work_on(item, directory, client):
     """A new Claude Code window, started on this item."""
     exe = shutil.which("claude") or "claude"
-    prompt = ("Help me with this item from my inbox.\n%s\n%s%s%s\n"
+    links = "".join("%s: %s\n" % (n, item[k]) for n, k in (("Task", "task_url"), ("Also", "also_url"))
+                    if str(item.get(k, "")).startswith("http"))
+    prompt = ("Help me with this item from my inbox.\n%s\n%s%s%s%s\n"
               "Start by looking at it (open the link with your tools) and tell me in a few "
               "bullets what is needed from me." % (
-                  item.get("title", ""),
+                  item.get("title", ""), links,
                   ("Link: %s\n" % item["url"]) if item.get("url") else "",
                   ("From: %s\n" % item["who"]) if item.get("who") else "",
                   ("Why it matters: %s" % item["why"]) if item.get("why") else ""))
@@ -777,6 +1337,10 @@ def cwidth(ch):
     if unicodedata.combining(ch):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def cwidth_s(text):
+    return sum(cwidth(c) for c in str(text))
 
 
 def clip(text, width):
@@ -817,7 +1381,7 @@ def ui(stdscr, args):
     pal = {}
     for n, (k, fg) in enumerate((("P0", curses.COLOR_RED), ("P1", curses.COLOR_YELLOW),
                                  ("pr", curses.COLOR_BLUE), ("slack", curses.COLOR_MAGENTA),
-                                 ("email", curses.COLOR_CYAN), ("asana", curses.COLOR_GREEN),
+                                 ("email", curses.COLOR_CYAN), ("task", curses.COLOR_GREEN),
                                  ("incident", curses.COLOR_RED), ("mine", curses.COLOR_WHITE),
                                  ("accent", 208 if curses.COLORS >= 256 else curses.COLOR_YELLOW),
                                  ("cyan", curses.COLOR_CYAN)), 1):
@@ -827,9 +1391,12 @@ def ui(stdscr, args):
     stdscr.timeout(1000)       # redraw each second: a background refresh lands live
     sel = top = 0
     view = None                # label of the current view
-    mode = "table"             # table | chat | filter | rules
+    mode = "table"             # table | chat | filter | rules | sync
     text = query = msg = ""
-    rule_sel = 0
+    rule_sel = plan_sel = 0
+    step = 1                   # the way the selection last moved (it skips section lines)
+    follow = None              # keep the selection on this item after it moves
+    skipped = set()            # (op, item) left out of this sync
     undo = []                  # (prefs, order) before each change
     first = True
 
@@ -839,7 +1406,12 @@ def ui(stdscr, args):
 
     while True:
         todo, new, items, prefs, order = current()
-        vs = views(todo, new)
+        cfg = settings()
+        tname = tracker(cfg)
+        secs = sections_in(order) if tname else []
+        vs = views(todo, new, tname or "Tasks")
+        plan_now = sync_plan((todo, new, items, prefs, order))
+        marks = {c["item"]: c["op"] for c in plan_now}
         labels = [v[0] for v in vs]
         if first:
             view = "To do" if todo or not new else "New"
@@ -851,11 +1423,26 @@ def ui(stdscr, args):
         if query:
             q = query.lower().split()
             rows = [i for i in rows if all(w in " ".join(str(v) for v in i.values()).lower() for w in q)]
+        elif view == "To do":
+            rows = with_headers(rows, secs)
+        if follow:
+            sel = next((n for n, i in enumerate(rows) if i.get("id") == follow), sel)
+            follow = None
         sel = max(0, min(sel, len(rows) - 1))
+        if rows and rows[sel].get("header"):         # section lines are not chosen
+            for d in (step, -step):
+                n = sel
+                while 0 <= n < len(rows) and rows[n].get("header"):
+                    n += d
+                if 0 <= n < len(rows):
+                    sel = n
+                    break
         h, w = stdscr.getmaxyx()
         list_h = max(1, h - 12)
         if sel < top:
             top = sel
+        if 0 < sel == top and rows[sel - 1].get("header"):
+            top = sel - 1
         if sel >= top + list_h:
             top = sel - list_h + 1
         st = load("status", {})
@@ -878,9 +1465,16 @@ def ui(stdscr, args):
             info += " · refreshed %s ago" % ago(data["refreshed_at"], now)
         bad = [s.get("source", "") for s in data.get("sources", []) if not s.get("ok")]
         if bad:
-            info += " · not read: " + ", ".join(TAB_NAMES.get(b, b) for b in bad)
+            info += " · not read: " + ", ".join(tab_name(b, tname) for b in bad)
+        if tname and plan_now:
+            info += " · ⇅ %d to sync to %s (S)" % (len(plan_now), tname)
         put(0, 10, info, dim)
-        if running:
+        sst = load("syncstat", {})
+        if syncing(sst):
+            el = int(now - sst.get("started", now))
+            r = "⇅ syncing to %s… %ds" % (tname, el)
+            put(0, max(10, w - len(r) - 3), r, pal["accent"] | bold)
+        elif running:
             el = int(now - st.get("started", now))
             r = "↻ refreshing… %s  (r to stop)" % ("%ds" % el if el < 60 else "%dm %02ds" % (el // 60, el % 60))
             put(0, max(10, w - len(r) - 3), r, pal["accent"] | bold)
@@ -898,7 +1492,42 @@ def ui(stdscr, args):
             put(1, x + 1, "filter: " + query, pal["accent"])
         put(2, 1, "─" * (w - 3), dim)
 
-        if mode == "rules":
+        if mode == "sync":
+            title = "Sync to %s" % tname
+            put(3, 1, title, pal["cyan"] | bold)
+            put(3, 3 + len(title), "what a sync changes there · space skip one · n never sync it"
+                                   " · ↵ make these changes · Esc back", dim)
+            plan_sel = max(0, min(plan_sel, len(plan_now) - 1))
+            y = 5
+            if not plan_now:
+                put(y, 3, "Nothing to change: your to-do list and %s agree." % tname, dim)
+                y += 1
+            for n, c in enumerate(plan_now[:max(0, h - 16)]):
+                on = (c["op"], c["item"]) not in skipped
+                a = curses.A_REVERSE if n == plan_sel else 0
+                put(y, 3, ("[x] " if on else "[ ] ") + describe(c, tname), a | (0 if on else dim))
+                y += 1
+            y += 1
+            put(y, 3, "It uses only the %s tools of your Claude Code connectors, never deletes, and "
+                      "searches first so nothing is made twice." % tname, dim)
+            y += 1
+            hist = load("sync", [])
+            if hist:
+                hh = hist[-1]
+                last = "Last sync %s ago%s: %d of %d done" % (ago(hh["at"], now), " (by itself)" if hh.get("auto") else "",
+                                                             hh.get("done", 0), hh.get("asked", 0))
+                if hh.get("failed"):
+                    last += " · " + hh["failed"][0]
+                put(y, 3, last, pal["P0"] if hh.get("failed") or hh.get("missing") else dim)
+                y += 1
+            if sst.get("error") and not syncing(sst):
+                put(y, 3, "Last sync: " + sst["error"], pal["P0"])
+                y += 1
+            put(y, 3, ("Syncs by itself every %d min when there are at most %d changes (tell it "
+                       "\"sync only when I ask\" to stop)." % (AUTO_SYNC_EVERY // 60, AUTO_SYNC_MAX))
+                if cfg.get("sync") == "auto" else
+                "Only when you press Enter here. Once you trust it, tell it \"sync by itself\".", dim)
+        elif mode == "rules":
             rs = rules()
             put(3, 1, "Rules", pal["cyan"] | bold)
             put(3, 8, "every refresh follows these · tell it more with t · x forgets one · Esc back", dim)
@@ -911,7 +1540,7 @@ def ui(stdscr, args):
                 grp = [(k, r) for k, r in enumerate(rs) if r["source"] == scope]
                 if not grp:
                     continue
-                put(y, 2, name, bold)
+                put(y, 2, (tname or name) if scope == "task" else name, bold)
                 y += 1
                 for k, r in grp:
                     put(y, 4, "%2d. %s" % (k + 1, r["text"]), curses.A_REVERSE if k == rule_sel else 0)
@@ -921,12 +1550,13 @@ def ui(stdscr, args):
             numbered = view == "To do"
             whow = max(10, min(20, w // 8))
             stw = 16
-            itemw = max(20, w - 4 - 5 - 7 - whow - 6 - stw - 6)
+            itemw = max(20, w - 4 - 5 - 8 - whow - 6 - stw - 6)
             put(3, 1, "%-3s %-4s %-6s %-*s %-*s %5s  %s" % ("#" if numbered else "", "PRI", "SOURCE", itemw, "ITEM",
                                                          whow, "WHO", "AGE", "STATE"), dim)
             if not rows:
                 if not items:
-                    put(5, 3, "Nothing here yet. Press r to gather pull requests, Slack, email, Asana and incidents.", dim)
+                    put(5, 3, "Nothing here yet. Press r to gather pull requests, Slack, email, %s and incidents."
+                        % (tname or "tasks"), dim)
                     put(6, 3, "It uses Claude Code with your MCP connectors, read only. Press t to tell it what matters.", dim)
                 elif view == "To do":
                     put(5, 3, "Your to-do list is empty. Triage what is New (Tab), or press t to add your own.", dim)
@@ -936,6 +1566,10 @@ def ui(stdscr, args):
                     put(5, 3, "Nothing in this view.", dim)
             for n, it in enumerate(rows[top:top + list_h]):
                 y = 4 + n
+                if it.get("header"):
+                    put(y, 4, it["header"], pal["cyan"] | bold)
+                    put(y, 6 + cwidth_s(it["header"]), str(it["count"]), dim)
+                    continue
                 chosen = top + n == sel
                 base = curses.A_REVERSE if chosen else 0
                 if chosen:
@@ -946,29 +1580,53 @@ def ui(stdscr, args):
                     put(y, 1, " •", base | pal["accent"])
                 pr = it["priority"]
                 put(y, 4, ("★" if it["pinned"] else " ") + pr, base | pal.get(pr, 0) | (bold if pr == "P0" else 0))
-                put(y, 9, SOURCES[it["source"]], base | pal.get(it["source"], 0))
-                put(y, 16, clip(it.get("title", ""), itemw), base)
-                put(y, 17 + itemw, clip(it.get("who") or it.get("group") or "", whow), base | dim)
-                put(y, 18 + itemw + whow, "%5s" % ago(parse_time(it.get("updated")), now), base | dim)
-                put(y, 25 + itemw + whow, clip(it.get("state", ""), w - 27 - itemw - whow), base)
+                put(y, 9, src_label(it["source"], tname), base | pal.get(it["source"], 0))
+                op = marks.get(it["id"])
+                if op:
+                    put(y, 15, "+" if op == "create" else ("→" if op == "move" else "✓"), base | pal["accent"])
+                elif tname and (it["source"] == "task" or it.get("task_url")):
+                    put(y, 15, "↔", base | dim)
+                put(y, 17, clip(it.get("title", ""), itemw), base)
+                put(y, 18 + itemw, clip(it.get("who") or it.get("group") or "", whow), base | dim)
+                put(y, 19 + itemw + whow, "%5s" % ago(parse_time(it.get("updated")), now), base | dim)
+                put(y, 26 + itemw + whow, clip(it.get("state", ""), w - 28 - itemw - whow), base)
             # Details of the chosen one.
-            dy = h - 7
+            dy = h - 8
             put(dy, 1, "─" * (w - 3), dim)
             done, gone, snoozed = hidden_counts(items, prefs)
             extra = " · ".join(x for x in ("%d done" % done if done else "", "%d not relevant" % gone if gone else "",
                                            "%d snoozed" % snoozed if snoozed else "") if x)
             if extra:
                 put(dy, max(1, w - 5 - len(extra)), " " + extra + " ", dim)
-            if rows:
+            if rows and not rows[sel].get("header"):
                 it = rows[sel]
                 put(dy + 1, 1, clip(it.get("title", ""), w - 4), bold)
-                meta = " · ".join(filter(None, [it.get("kind", "") or SOURCES[it["source"]].lower(),
+                meta = " · ".join(filter(None, [it.get("kind", "") or src_label(it["source"], tname).lower(),
                                                 it.get("group", ""), it.get("who", ""), it.get("url", "")]))
                 put(dy + 2, 1, clip(meta, w - 4), dim)
                 why = it.get("why", "")
                 if it.get("by_you"):
                     why = "you set %s%s" % (it["priority"], ("; " + why) if why else "")
                 put(dy + 3, 1, ("why: " + why) if why else "", pal["cyan"])
+                if tname:
+                    op = marks.get(it["id"])
+                    if it["source"] == "task":
+                        tl = "%s, section %s" % (tname, it.get("section") or "unknown")
+                        if op == "move":
+                            tl += " · a sync moves it to %s (S)" % it.get("in_section")
+                    elif it.get("task_url"):
+                        tl = "%s task: %s" % (tname, it["task_url"] if it["task_url"] != "created" else "made by a sync")
+                    elif it.get("no_sync"):
+                        tl = "never made a %s task (you said so)" % tname
+                    elif op == "create":
+                        tl = "not in %s yet: a sync makes a task in %s (S)" % (tname, it.get("in_section") or tname)
+                    else:
+                        tl = "new: once on your to-do list, a sync makes it a %s task" % tname
+                    if it.get("also_url"):
+                        tl += " · also: %s (L opens it)" % it["also_url"]
+                    elif it.get("task_url", "").startswith("http"):
+                        tl += " (L opens it)"
+                    put(dy + 4, 1, clip(tl, w - 4), pal["task"] if not op else pal["accent"])
         # Chat: the last answer (or a message), and the input while typing.
         cy = h - 3
         log = load("chat", [])
@@ -991,9 +1649,12 @@ def ui(stdscr, args):
                 curses.curs_set(0)
             except curses.error:
                 pass
-            put(h - 2, 1, "t tell it or ask (rules, your own to-dos)   n rules   / filter   r refresh   Esc close", dim)
-        if view == "To do":
-            keys = "↵ open  w work on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
+            put(h - 2, 1, "t tell it or ask (rules, your own to-dos)   n rules   / filter   r refresh   %sEsc close"
+                % ("S sync to %s   " % tname if tname else ""), dim)
+        if mode == "sync":
+            keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
+        elif view == "To do":
+            keys = "↵ open  L linked  w work on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
         elif view == "New":
             keys = "↵ open  a add to to-do  x not relevant  d done  w work on it  1-4 priority  s snooze  u undo"
         else:
@@ -1027,6 +1688,29 @@ def ui(stdscr, args):
             elif isinstance(k, str) and k.isprintable():
                 text += k
             continue
+        if mode == "sync":
+            if k in ("\x1b", "q", "S"):
+                mode = "table"
+            elif k in (curses.KEY_UP, "k"):
+                plan_sel -= 1
+            elif k in (curses.KEY_DOWN, "j"):
+                plan_sel += 1
+            elif k == " " and plan_now:
+                c = plan_now[max(0, min(plan_sel, len(plan_now) - 1))]
+                skipped ^= {(c["op"], c["item"])}
+            elif k == "n" and plan_now:
+                c = plan_now[max(0, min(plan_sel, len(plan_now) - 1))]
+                remember()
+                set_pref(c["item"], no_sync=True)
+                write_summary()
+                msg = "Never synced: %s. (u undoes)" % clip(c.get("title", ""), 40)
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                chosen = [c for c in plan_now if (c["op"], c["item"]) not in skipped]
+                err = sync_start(chosen, True)
+                msg = err[:1].upper() + err[1:] + "." if err else "Syncing %d change%s to %s…" % (
+                    len(chosen), "" if len(chosen) == 1 else "s", tname)
+                skipped = set()
+            continue
         if mode == "rules":
             rs = rules()
             if k in ("\x1b", "n", "q"):
@@ -1049,13 +1733,13 @@ def ui(stdscr, args):
                 continue
             return
         if k in (curses.KEY_UP, "k"):
-            sel -= 1
+            sel, step = sel - 1, -1
         elif k in (curses.KEY_DOWN, "j"):
-            sel += 1
+            sel, step = sel + 1, 1
         elif k == curses.KEY_PPAGE:
-            sel -= list_h
+            sel, step = sel - list_h, -1
         elif k == curses.KEY_NPAGE:
-            sel += list_h
+            sel, step = sel + list_h, 1
         elif k in ("\t", curses.KEY_RIGHT):
             view, sel, top = labels[(vi + 1) % len(labels)], 0, 0
         elif k in (curses.KEY_BTAB, curses.KEY_LEFT):
@@ -1066,6 +1750,11 @@ def ui(stdscr, args):
             mode, text = "filter", query
         elif k == "n":
             mode, rule_sel = "rules", 0
+        elif k == "S":
+            if tname:
+                mode, plan_sel, skipped = "sync", 0, set()
+            else:
+                msg = "No task tracker is set. Press t and say which one (Asana, Jira, ...)."
         elif k == "r":
             if running:
                 cancel()
@@ -1080,13 +1769,19 @@ def ui(stdscr, args):
                 save("order", o)
                 write_summary()
                 msg = "Undone."
-        elif it is None:
+        elif it is None or it.get("header"):
             continue
         elif k in ("\n", "\r", curses.KEY_ENTER, "o"):
             if it.get("url"):
                 msg = "Opened." if open_url(it["url"]) else "Could not open the link."
             else:
                 msg = "No link for this one. Press w to work on it in Claude."
+        elif k == "L":
+            link = it.get("also_url") or it.get("task_url") or ""
+            if link.startswith("http"):
+                msg = "Opened." if open_url(link) else "Could not open the link."
+            else:
+                msg = "Nothing linked to this one."
         elif k == "w":
             work_on(it, args.dir, args.client)
             return
@@ -1102,15 +1797,15 @@ def ui(stdscr, args):
                     msg = "Added to your to-do list."
             elif k in ("J", curses.KEY_SF) and view == "To do":
                 move(it["id"], 1)
-                sel += 1
+                follow = it["id"]
             elif k in ("K", curses.KEY_SR) and view == "To do":
                 move(it["id"], -1)
-                sel -= 1
+                follow = it["id"]
             elif k == "T":
                 to_top(it["id"])
                 msg = "On top of your to-do list, pinned."
                 if view == "To do":
-                    sel = 0
+                    follow = it["id"]
             elif k == "d":
                 set_pref(it["id"], status="done")
                 msg = "Done. (u undoes)"
@@ -1148,6 +1843,7 @@ def main():
     sub.add_parser("auto")
     sub.add_parser("summary")
     sub.add_parser("list")
+    sub.add_parser("sync").add_argument("--apply", action="store_true")
     a = ap.parse_args()
     if a.cmd == "ui":
         os.environ.setdefault("ESCDELAY", "25")
@@ -1168,6 +1864,20 @@ def main():
         auto()
     elif a.cmd == "summary":
         write_summary()
+    elif a.cmd == "sync":
+        plan = sync_plan()
+        tn = tracker()
+        for c in plan:
+            print(describe(c, tn))
+        if not tn:
+            print("No task tracker is set (settings: tracker).")
+        elif not plan:
+            print("Nothing to sync: your to-do list and %s agree." % tn)
+        elif a.apply:
+            err = sync_start(plan, False)
+            print(err or "Synced %d change%s." % (len(plan), "" if len(plan) == 1 else "s"))
+            if err:
+                sys.exit(1)
     elif a.cmd == "list":
         todo, new, _, _, _ = current()
         for i in todo + new:

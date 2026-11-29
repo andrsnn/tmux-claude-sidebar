@@ -33,8 +33,9 @@ From the top:
   not changed for a day or more. Click it to close those windows (it asks
   first).
 - **▤ INBOX**: how many new things wait to be triaged and how long your
-  to-do list is (red when something urgent is on it). `[↻]` refreshes,
-  `[open]` (or `Ctrl-b I`) opens it.
+  to-do list is (red when something urgent is on it), and `⇅N` when N
+  changes wait for a sync to your task tracker. `[↻]` refreshes, `[open]`
+  (or `Ctrl-b I`) opens it.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
   you). Click a task to manage it, a run line to go to that window, or
@@ -91,7 +92,7 @@ From the top:
   incident tool, whatever you have connected; pull requests also through
   `gh`).
 
-  ![The inbox popup with made-up items: the to-do list with an incident pinned on top, tabs for To do, New and each source and Asana project, the chosen item's details, and the last chat answer.](docs/inbox.png)
+  ![The inbox popup with made-up items: the to-do list in the sections of an Asana task list (Recently assigned, Doing, Up next, Later), an incident pinned on top, marks for what a sync would create, tabs for To do, New and each source and Asana project, and the chosen item's details.](docs/inbox.png)
 
   - **Two lists.** *To do* is yours: you order it (`J`/`K` move an item,
     `T` puts it on top and pins it there). *New* is what refreshes find, to
@@ -117,6 +118,29 @@ From the top:
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
     (`r` again stops it). It can also refresh by itself: tell it "refresh
     every 30 minutes" (off by default).
+  - **Your task tracker, both ways** (Asana by default; Jira or anything
+    with an MCP connector; or none):
+    - **In**: tasks assigned to you show up in *New*, including ones
+      someone else just assigned you. Your *To do* list takes the sections
+      of your own task list ("My tasks": e.g. Doing, Up next, Later); `J`/`K`
+      move items across them. A task moved in the tracker moves here too.
+    - **One row per thing**: a PR or thread a task already links to is
+      shown as that task (`L` opens the linked thing).
+    - **Out, only when you say so**: `S` shows what a sync would change in
+      the tracker: `+` create a task for each to-do item without one (in
+      the section you put it in), `→` move a task to the section you moved
+      it to, `✓` complete what you marked done. `Space` skips one, `n`
+      never syncs it, `Enter` makes the changes. Nothing is written before
+      that.
+    - **Careful writes**: a sync may use only that tracker's MCP tools (no
+      shell, no other connectors), never ones that delete, archive,
+      comment or message, and it searches first so nothing is made twice.
+    - **Automatic, once you trust it**: tell it "sync by itself" (it then
+      syncs every 15 minutes when there are at most 15 changes; more wait
+      for you). "Use Jira", "turn off Asana" and "put new to-dos in Up
+      next" work the same way.
+
+    ![The sync preview: four checked changes (create three tasks, complete one), what tools it may use, and that it only runs when you press Enter.](docs/inbox-sync.png)
   - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
     tools whose names say they read (get, list, search, read, fetch, find,
     query, view) and a few read-only `gh` commands are allowed; any tool

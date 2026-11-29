@@ -198,7 +198,7 @@ class Inbox(unittest.TestCase):
         self.m.save("order", ["inc:7", "pr:1"])
         self.m.write_summary()
         with open(self.m.F["summary"]) as f:
-            self.assertEqual(f.read().strip(), "5|2|1||123")
+            self.assertEqual(f.read().strip(), "5|2|1||123|2")
 
     def test_prune_forgets_long_gone(self):
         self.m.save("prefs", {"gone": {"status": "done", "gone_since": time.time() - 8 * 86400},
@@ -217,6 +217,171 @@ class Inbox(unittest.TestCase):
         c = self.m.clean_item({"id": "x", "title": "  a\n b ", "url": "javascript:alert(1)", "priority": "P1"})
         self.assertEqual(c["title"], "a b")
         self.assertNotIn("url", c)
+
+    # ---- your task tracker: sections, one row per thing, sync ----
+
+    def tracker_setup(self):
+        """Sections Doing / Up next / Later; two tasks; a PR one task links to."""
+        self.m.save("items", {"items": [
+            item("https://t.example.com/1", "task", "P1", "Write the rollout plan", section="Doing",
+                 url="https://t.example.com/1", links=["https://example.com/pr/1"]),
+            item("https://t.example.com/2", "task", "P2", "Review access list", section="Later",
+                 url="https://t.example.com/2"),
+            item("https://example.com/pr/1", "pr", "P2", "Rollout PR", url="https://example.com/pr/1"),
+            item("slack:9", "slack", "P1", "Can you check the alerts?", url="https://example.com/s/9"),
+        ], "sources": []})
+
+    def test_sections_from_the_tracker(self):
+        self.tracker_setup()
+        self.m.save("order", ["slack:9", "https://t.example.com/2"])
+        self.m.set_sections(["Doing", "Up next", "Later"], self.m.all_items())
+        M = self.m.MARK
+        self.assertEqual(self.m.load("order", []),
+                         [M + "Doing", "slack:9", M + "Up next", M + "Later", "https://t.example.com/2"],
+                         "a task goes to its own section, the rest where new to-dos go (the first)")
+        todo = self.m.current()[0]
+        self.assertEqual([(i["id"], i["in_section"]) for i in todo],
+                         [("slack:9", "Doing"), ("https://t.example.com/2", "Later")])
+        rows = self.m.with_headers(todo, ["Doing", "Up next", "Later"])
+        self.assertEqual([r.get("header") or r["id"] for r in rows],
+                         ["Doing", "slack:9", "Up next", "Later", "https://t.example.com/2"])
+        # A section that is gone: its items move to the one above.
+        self.m.set_sections(["Doing", "Up next"], self.m.all_items())
+        self.assertEqual(self.m.load("order", [])[-2:], [M + "Up next", "https://t.example.com/2"])
+
+    def test_accept_and_move_with_sections(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Doing", M + "Up next", M + "Later"])
+        self.m.save("settings", {"new_section": "up next"})
+        self.m.accept("slack:9")
+        self.m.accept("https://t.example.com/2")
+        self.assertEqual(self.m.load("order", []), [M + "Doing", M + "Up next", "slack:9", M + "Later",
+                                                    "https://t.example.com/2"],
+                         "new to-dos go to new_section; a task to the section it is in")
+        self.m.move("slack:9", -1)                          # over the line: end of Doing
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:9"), "Doing")
+        self.m.move("slack:9", 1)
+        self.m.move("slack:9", 1)                           # into an empty section too
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:9"), "Later")
+        self.assertEqual(self.ids(self.m.current()[0]), ["slack:9", "https://t.example.com/2"])
+        self.m.move("slack:9", 1)                           # within a section: a swap
+        self.assertEqual(self.ids(self.m.current()[0]), ["https://t.example.com/2", "slack:9"])
+        self.m.to_top("slack:9")
+        self.assertEqual(self.m.load("order", [])[:2], [M + "Doing", "slack:9"])
+        self.m.accept("https://example.com/pr/1", urgent=True)
+        self.assertEqual(self.m.load("order", [])[1], "https://example.com/pr/1", "urgent: the first section")
+
+    def test_one_row_per_thing(self):
+        self.tracker_setup()
+        self.m.save("order", ["https://example.com/pr/1"])
+        self.m.set_pref("https://example.com/pr/1", pinned=True)
+        self.m.add_mine("Call the vendor")
+        mine = self.m.load("manual", [])[0]["id"]
+        self.m.set_pref(mine, task_url="https://t.example.com/2")      # a sync made this task for it
+        self.m.fold(self.m.all_items())
+        order = self.m.load("order", [])
+        self.assertEqual(order, ["https://t.example.com/1", "https://t.example.com/2"],
+                         "the task takes the place of what it covers")
+        todo, new = self.m.current()[:2]
+        self.assertTrue(todo[0]["pinned"], "and keeps your pin")
+        self.assertEqual(todo[0]["also_url"], "https://example.com/pr/1")
+        self.assertNotIn("https://example.com/pr/1", self.ids(todo + new))
+        self.assertNotIn(mine, self.ids(todo + new))
+
+    def test_follow_tracker_changes(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        t1, t2 = "https://t.example.com/1", "https://t.example.com/2"
+        self.m.save("order", [M + "Doing", t1, t2, M + "Later"])
+        known = {t1: {"section": "Doing"}, t2: {"section": "Later"}}
+        moved = [dict(i, section="Later") if i["id"] == t1 else i for i in self.m.all_items()]
+        self.m.follow_tracker(moved, known)
+        order = self.m.load("order", [])
+        self.assertEqual(self.m.section_of(order, t1), "Later", "moved in the tracker: moved here")
+        self.assertEqual(self.m.section_of(order, t2), "Doing", "moved here, not there: stays (a sync moves it)")
+
+    def test_sync_plan(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        t1, t2 = "https://t.example.com/1", "https://t.example.com/2"
+        self.m.save("order", [M + "Doing", t2, "slack:9", M + "Later", t1])
+        self.m.add_mine("Call the vendor")
+        mine = self.m.load("manual", [])[0]["id"]
+        self.m.set_pref(mine, no_sync=True)
+        self.m.accept("https://example.com/pr/1")
+        self.m.set_pref("https://example.com/pr/1", task_url="https://t.example.com/9")   # linked already
+        self.m.save("items", dict(self.m.load("items", {}), items=self.m.load("items", {})["items"] + [
+            item("https://t.example.com/3", "task", "P2", "Old task", url="https://t.example.com/3")]))
+        self.m.set_pref("https://t.example.com/3", status="done")
+        plan = self.m.sync_plan()
+        got = [(c["op"], c["item"], c.get("section")) for c in plan]
+        self.assertEqual(got, [("move", t2, "Doing"), ("create", "slack:9", "Doing"), ("move", t1, "Later"),
+                               ("complete", "https://t.example.com/3", None)])
+        self.assertEqual([c["id"] for c in plan], ["c1", "c2", "c3", "c4"])
+        self.assertEqual(plan[1]["url"], "https://example.com/s/9")
+        self.m.save("settings", {"tracker": "none"})
+        self.assertEqual(self.m.sync_plan(), [], "no tracker, no sync")
+
+    def test_record_sync(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        t2 = "https://t.example.com/2"
+        self.m.save("order", [M + "Doing", t2, "slack:9"])
+        self.m.set_pref("https://t.example.com/1", status="done")
+        plan = self.m.sync_plan()
+        self.assertEqual(len(plan), 3)
+        res = [{"id": "c1", "ok": True}, {"id": "c2", "ok": True, "task_url": "https://t.example.com/5"},
+               {"id": "c3", "ok": False, "note": "no permission"}]
+        err = self.m.record_sync(plan, res)
+        self.assertIn("2 of 3 done", err)
+        self.assertEqual(self.m.load("prefs", {})["slack:9"]["task_url"], "https://t.example.com/5")
+        self.assertEqual([(c["op"], c["item"]) for c in self.m.sync_plan()],
+                         [("complete", "https://t.example.com/1")], "only what failed is left")
+        hist = self.m.load("sync", [])
+        self.assertEqual((hist[-1]["done"], hist[-1]["asked"]), (2, 3))
+        self.assertIn("no permission", hist[-1]["failed"][0])
+
+    def test_sync_writes_only_with_the_trackers_tools(self):
+        servers = ["claude.ai Slack", "claude.ai Asana", "github"]
+        self.assertEqual(self.m.tracker_server(servers), "claude.ai Asana")
+        self.assertEqual(self.m.tracker_server(["Atlassian"], {"tracker": "Jira"}), "Atlassian")
+        self.assertEqual(self.m.tracker_server(servers, {"tracker": "Asana", "tracker_server": "mine"}), "mine")
+        self.assertEqual(self.m.tracker_server(servers, {"tracker": "none"}), "")
+        args = self.m.sync_permission_args("claude.ai Asana")
+        self.assertEqual(args[args.index("--tools") + 1], "", "no shell, no files")
+        allow = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
+        self.assertEqual(allow, ["mcp__claude_ai_Asana__*"])
+        deny = args[args.index("--disallowedTools") + 1:]
+        for w in ("delete", "trash", "archive", "comment", "send", "post"):
+            self.assertIn("mcp__claude_ai_Asana__*%s*" % w, deny)
+        p = self.m.sync_prompt([{"id": "c1", "op": "create", "item": "slack:9", "title": "Check alerts",
+                                 "section": "Doing"}])
+        self.assertIn("never delete", p)
+        self.assertIn('"item": "slack:9"', p)
+        self.assertIn("search for an open", p)
+
+    def test_chat_sections_and_settings(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Doing", M + "Later"])
+        self.m.apply_chat({"reply": "Ok.", "updates": [{"id": "slack:9", "section": "later"},
+                                                       {"id": "https://example.com/pr/1", "no_sync": True}],
+                           "settings": {"tracker": "jira", "sync": "auto", "new_section": "Later"}})
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:9"), "Later")
+        self.assertTrue(self.m.load("prefs", {})["https://example.com/pr/1"]["no_sync"])
+        cfg = self.m.settings()
+        self.assertEqual((self.m.tracker(cfg), cfg["sync"], cfg["new_section"]), ("Jira", "auto", "Later"))
+
+    def test_older_asana_items_and_rules(self):
+        self.m.save("notes", [{"source": "asana", "text": "Only the Platform project"}])
+        self.assertEqual(self.m.rules()[0]["source"], "task")
+        todo, new = self.m.current()[:2]
+        self.assertEqual({i["source"] for i in new if i["id"].startswith("asana:")}, {"task"})
+        self.m.save("settings", {"tracker": "none"})
+        p = self.m.refresh_prompt()
+        self.assertNotIn("- task:", p)
+        self.assertNotIn("my_sections", p)
 
 
 if __name__ == "__main__":
