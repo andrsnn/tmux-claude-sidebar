@@ -32,8 +32,9 @@ From the top:
 - **`[× close N stale (1d+)]`**, under the list when any window's status has
   not changed for a day or more. Click it to close those windows (it asks
   first).
-- **▤ INBOX**: counts by priority of what wants you (pull requests, Slack,
-  Asana, incidents). `[↻]` refreshes it, `[open]` (or `Ctrl-b I`) opens it.
+- **▤ INBOX**: how many new things wait to be triaged and how long your
+  to-do list is (red when something urgent is on it). `[↻]` refreshes,
+  `[open]` (or `Ctrl-b I`) opens it.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
   you). Click a task to manage it, a run line to go to that window, or
@@ -85,34 +86,47 @@ From the top:
   all tmux sessions (from each session's transcript, so older prompts and
   resumed sessions are included). `Enter` goes to that window, `Tab` lists all
   prompts, `Esc` closes.
-- **Inbox** (`Ctrl-b I`): one table of what wants your attention, gathered
-  by Claude Code from your MCP connectors (Slack, Asana, GitHub, an incident
-  tool, whatever you have connected; pull requests also through `gh`).
+- **Inbox** (`Ctrl-b I`): a single pane for what wants you, gathered by
+  Claude Code from your MCP connectors (GitHub, Slack, email, Asana, an
+  incident tool, whatever you have connected; pull requests also through
+  `gh`).
 
-  ![The inbox popup with made-up items: an incident and a manager's DM at P0, pull requests and Asana tasks below, tabs for each source and each Asana project, the chosen item's details, and the last chat answer.](docs/inbox.png)
+  ![The inbox popup with made-up items: the to-do list with an incident pinned on top, tabs for To do, New and each source and Asana project, the chosen item's details, and the last chat answer.](docs/inbox.png)
 
-  - **The table**: priority, source, item, who, age and state, most urgent
-    first. `Tab` moves through the views: All, each source, and each Asana
+  - **Two lists.** *To do* is yours: you order it (`J`/`K` move an item,
+    `T` puts it on top and pins it there). *New* is what refreshes find, to
+    triage: `a` adds to your to-do list, `x` marks it not relevant (for
+    good), `d` done. Claude never reorders your list; the one exception is
+    something urgent (P0, such as an incident you are on), which goes
+    straight onto your list just below what you pinned. When something is
+    resolved at the source (PR merged, message answered) it leaves the
+    lists; if a source could not be read, its items stay as they were.
+  - **Views**: `Tab` moves through To do, New, each source and each Asana
     project (a small Asana viewer). `Enter` opens the link, `w` starts a
-    Claude window on the item, `1`-`4` sets the priority, `p` pins, `s`
-    snoozes until tomorrow, `d` marks it done (`u` undoes), `/` filters.
+    Claude window on the item, `1`-`4` sets the priority, `s` snoozes until
+    tomorrow, `/` filters, `u` undoes.
+  - **Tell it what is relevant**: press `t` and type, e.g. "PRs that only
+    reach me through code owners aren't relevant, except the api repo",
+    "anything from my manager is urgent", "add the Asana project Security",
+    or "add: call the vendor tomorrow" for a to-do of your own. It keeps
+    rules per source (pull requests, Slack, email, Asana, incidents, or
+    everything), applies them to the lists now, and every refresh follows
+    them. `n` shows the rules, by source; `x` there drops one. By default a
+    review that reaches you only through a team (code owners) comes in as a
+    low-priority "team review".
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
     (`r` again stops it). It can also refresh by itself: tell it "refresh
     every 30 minutes" (off by default).
-  - **Tell it what matters**: press `t` and type, for example "anything from
-    my manager is urgent", "hide bot pull requests", or "add the Asana
-    project Security". It changes the table now and remembers it for every
-    refresh. You can also ask it questions about the list. What it has
-    remembered stays out of the way; `n` shows it, and `x` there forgets one.
   - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
     tools whose names say they read (get, list, search, read, fetch, find,
     query, view) and a few read-only `gh` commands are allowed; any tool
     whose name says it writes (post, send, create, update, delete, comment,
-    react, ...) is denied, so it cannot post or change anything.
+    react, draft, forward, label, ...) is denied, so it cannot send, post
+    or change anything.
   - **Kept on this computer** in `~/.tmux/claude-sidebar-inbox/` (files only
     you can read). Each refresh is one Claude run on Sonnet; each chat
     message one small Haiku run. Uninstall removes the cached items and keeps
-    what you told it.
+    your rules, list order and own to-dos.
 - **Scheduled tasks** (`Ctrl-b T`, or `[+ add]`): run a prompt or a skill on
   a schedule, like `/loop` but in your own tmux and repos. Examples:
   "wrap up the day" at `weekdays 5:30pm` running `/wrap-up`; "PRs rebased?"

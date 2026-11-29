@@ -1346,7 +1346,7 @@ def keys_checks(c, W):
 
 
 def inbox_checks(c, W):
-    """The inbox: sidebar line, refresh (read only), popup, views, chat."""
+    """The inbox: your to-do list and New, refresh (read only), chat rules."""
     clear_states()
     box = os.path.join(HOME, ".tmux", "claude-sidebar-inbox")
     shutil.rmtree(box, ignore_errors=True)
@@ -1363,15 +1363,17 @@ def inbox_checks(c, W):
          "priority": "P2", "url": "https://example.com/asana/1"},
         {"id": "asana:2", "source": "asana", "title": "Review access list", "group": "Security > Backlog",
          "priority": "P3", "url": "https://example.com/asana/2"}],
-        "sources": [{"name": "pull requests", "ok": True}, {"name": "incidents", "ok": True}]}
+        "sources": [{"source": s_, "ok": True} for s_ in ("pr", "slack", "email", "asana", "incident")]}
     json.dump(items, open(os.path.join(stub, "items.json"), "w"))
-    json.dump({"reply": "Got it: bob comes first.", "add_notes": ["Anything from bob is P0"],
-               "updates": [{"id": "slack:C1/1", "priority": "P0"}]},
+    json.dump({"reply": "Got it: code owner reviews are out, and I added your call.",
+               "add_rules": [{"source": "pr", "text": "Team reviews via code owners are not relevant"}],
+               "add_items": [{"title": "Call the vendor", "priority": "P1"}],
+               "updates": [{"id": "slack:C1/1", "status": "dismissed"}]},
               open(os.path.join(stub, "chat.json"), "w"))
     with open(os.path.join(stub, "claude"), "w") as f:
         f.write('#!/bin/sh\n{ echo "CALL"; printf "%%s\\n" "$@"; } >> %s\n'
                 'if [ "$1" = mcp ]; then echo "claude.ai Slack: https://mcp.example.com - ok - ✓ Connected"; exit 0; fi\n'
-                'case "$*" in *add_notes*) cat %s/chat.json ;; *json-schema*) sleep 3; cat %s/items.json ;;\n'
+                'case "$*" in *add_rules*) cat %s/chat.json ;; *json-schema*) sleep 3; cat %s/items.json ;;\n'
                 '  *) printf "%%s\\n" "$@" > %s/work-args; exec sleep 300 ;; esac\n' % (log, stub, stub, stub))
     with open(os.path.join(stub, "opener"), "w") as f:
         f.write('#!/bin/sh\necho "$1" >> %s\n' % opened)
@@ -1381,7 +1383,11 @@ def inbox_checks(c, W):
     tmux("set-environment", "-g", "PATH", stub + os.pathsep + ENV["PATH"])
     tmux("set-environment", "-g", "TCS_OPENER", os.path.join(stub, "opener"))
     py = os.path.join(HOME, ".tmux", "sidebar", "inbox.py")
-    prefs = lambda: json.load(open(os.path.join(box, "prefs.json"))) if os.path.exists(os.path.join(box, "prefs.json")) else {}
+    jl = lambda name, d: json.load(open(os.path.join(box, name))) if os.path.exists(os.path.join(box, name)) else d
+    prefs = lambda: jl("prefs.json", {})
+    order = lambda: jl("order.json", [])
+    last_opened = lambda: open(opened).read().split()[-1:] if os.path.exists(opened) else []
+    INC, PR = "https://example.com/inc/7", "https://example.com/pr/1"
     cur = current_window()
     try:
         check("inbox: sidebar shows the INBOX line before any refresh",
@@ -1392,75 +1398,95 @@ def inbox_checks(c, W):
         check("inbox: [↻] starts a refresh, shown in the sidebar",
               wait(lambda: any("▤ INBOX" in l and "refreshing" in l for l in sidebar_lines()), 4),
               "\n".join(sidebar_lines()))
-        check("inbox: when it lands, the sidebar shows counts by priority",
-              wait(lambda: any("▤ INBOX" in l and "P0 1" in l and "P1 2" in l and "+2" in l
-                               for l in sidebar_lines()), 10), "\n".join(sidebar_lines()))
+        check("inbox: an urgent item (P0 incident) goes straight onto your to-do list",
+              wait(lambda: order() == [INC], 10), str(order()))
+        check("inbox: the sidebar shows what is new and your to-do count",
+              wait(lambda: any("▤ INBOX" in l and "4 new · 1 to do" in l and l.rstrip().endswith("[↻][open]")
+                               for l in sidebar_lines()), 4), "\n".join(sidebar_lines()))
         calls = open(log).read()
-        refresh_call = [x for x in calls.split("CALL\n") if "json-schema" in x and "add_notes" not in x][-1]
+        refresh_call = [x for x in calls.split("CALL\n") if "json-schema" in x and "add_rules" not in x][-1]
         argv = refresh_call.splitlines()
         check("inbox: refresh runs read only (dontAsk, Bash only, read tools allowed, writes denied)",
               argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--tools") + 1] == "Bash"
               and "mcp__claude_ai_Slack__*search*" in argv and "mcp__*__*post*" in argv
-              and "Bash(gh search prs:*)" in argv, refresh_call[:600])
+              and "mcp__*__*send*" in argv and "Bash(gh search prs:*)" in argv, refresh_call[:600])
         check("inbox: the refresh prompt says read only and comes after --",
               "--" in argv and "Read only. Never post" in "\n".join(argv[argv.index("--") + 1:]))
 
-        # The popup.
+        # The popup opens on your to-do list.
         c.buf = b""
         c.prefix("I")
-        check("inbox: prefix I opens the popup with the items",
-              wait(lambda: b"Inbox" in c.buf and b"Elevated error rate" in c.buf, 4), c.buf[-300:])
+        check("inbox: prefix I opens on your to-do list", wait(lambda: b"Inbox" in c.buf and b"To do" in c.buf, 4),
+              c.buf[-300:])
         c.send("\r")
-        check("inbox: Enter opens the top item's link (P0 first)",
-              wait(lambda: os.path.exists(opened) and open(opened).read().split()[-1:] == ["https://example.com/inc/7"], 3))
-        for _ in range(6):                      # All, PRs, Slack, Asana, Incidents, Asana: Platform, Asana: Security
+        check("inbox: Enter opens the item's link", wait(lambda: last_opened() == [INC], 3), str(last_opened()))
+        # New: triage.
+        c.send("\t")                            # New
+        c.send("a")                             # the top new one: the P1 pull request
+        check("inbox: a adds a new item to your to-do list, after the more urgent one",
+              wait(lambda: order() == [INC, PR], 3), str(order()))
+        for _ in range(6):                      # New -> Incidents, PRs, Slack, Asana, Asana: Platform, Asana: Security
             c.send("\t")
         c.send("\r")
-        check("inbox: Tab goes through the views; the Asana: Security view has only its task",
-              wait(lambda: open(opened).read().split()[-1:] == ["https://example.com/asana/2"], 3),
-              open(opened).read())
-        c.send("\t")                            # back to All
+        check("inbox: Tab goes through the views; Asana: Security has only its task",
+              wait(lambda: last_opened() == ["https://example.com/asana/2"], 3), str(last_opened()))
+        c.send("\t")                            # back to To do
+        c.send("J")                             # move the incident down
+        check("inbox: J moves an item down your list", wait(lambda: order() == [PR, INC], 3), str(order()))
+        c.send("T")                             # and to the top, pinned
+        check("inbox: T puts it on top and pins it",
+              wait(lambda: order()[0] == INC and prefs().get(INC, {}).get("pinned"), 3), str(order()))
         c.send("2")
         check("inbox: 2 sets the priority (P1), kept as yours",
-              wait(lambda: prefs().get("https://example.com/inc/7", {}).get("priority") == "P1", 3), str(prefs()))
-        c.send("1")
+              wait(lambda: prefs().get(INC, {}).get("priority") == "P1", 3), str(prefs()))
         c.send("d")
-        check("inbox: d marks it done (hidden)", wait(lambda: prefs().get("https://example.com/inc/7", {}).get("done"), 3))
+        check("inbox: d marks it done", wait(lambda: prefs().get(INC, {}).get("status") == "done", 3))
         c.send("u")
-        check("inbox: u brings it back", wait(lambda: not prefs().get("https://example.com/inc/7", {}).get("done"), 3))
+        check("inbox: u undoes it", wait(lambda: prefs().get(INC, {}).get("status") is None, 3), str(prefs()))
+        c.send("j")                             # the pull request
+        c.send("x")
+        check("inbox: x marks it not relevant (hidden for good)",
+              wait(lambda: prefs().get(PR, {}).get("status") == "dismissed", 3), str(prefs()))
 
-        # The chat.
+        # The chat: a rule for one source, your own to-do, triage.
         c.buf = b""
         c.send("t")
-        c.send("anything from bob is urgent")
+        c.send("code owner reviews are noise; add: call the vendor")
         c.send("\r")
-        check("inbox: the chat answers", wait(lambda: b"Got it: bob comes first." in c.buf, 8), c.buf[-300:])
-        notes = json.load(open(os.path.join(box, "notes.json")))
-        check("inbox: what you said is kept as a note", [n["text"] for n in notes] == ["Anything from bob is P0"], str(notes))
-        check("inbox: and applied to the items now", prefs().get("slack:C1/1", {}).get("priority") == "P0", str(prefs()))
-        chat_call = [x for x in open(log).read().split("CALL\n") if "add_notes" in x][-1].splitlines()
+        check("inbox: the chat answers", wait(lambda: b"code owner reviews are out" in c.buf, 8), c.buf[-300:])
+        notes = jl("notes.json", [])
+        check("inbox: it keeps a rule for that source",
+              [(n["source"], n["text"]) for n in notes] == [("pr", "Team reviews via code owners are not relevant")],
+              str(notes))
+        check("inbox: and applies it now (that item is not relevant)",
+              prefs().get("slack:C1/1", {}).get("status") == "dismissed", str(prefs()))
+        manual = jl("manual.json", [])
+        check("inbox: your own to-do goes on your list",
+              manual and manual[0]["title"] == "Call the vendor" and manual[0]["id"] in order(), str(manual))
+        chat_call = [x for x in open(log).read().split("CALL\n") if "add_rules" in x][-1].splitlines()
         check("inbox: the chat call has no tools", chat_call[chat_call.index("--tools") + 1] == ""
               and chat_call[chat_call.index("--model") + 1] == "haiku")
         c.buf = b""
         c.send("n")
-        check("inbox: n shows what it has learned (not shown otherwise)",
-              wait(lambda: b"What you have told it" in c.buf and b"Anything from bob is P0" in c.buf, 3))
+        check("inbox: n shows the rules, by source (not shown otherwise)",
+              wait(lambda: b"Rules" in c.buf and b"Pull requests" in c.buf
+                   and b"Team reviews via code owners are not relevant" in c.buf, 3))
         c.send("\x1b")
         time.sleep(0.4)
 
         # Work on it: a new Claude window, started on the item.
-        n = len(windows())
         before_w = set(windows())
         c.send("w")
         check("inbox: w opens a Claude window on the item",
-              wait(lambda: len(windows()) == n + 1 and os.path.exists(os.path.join(stub, "work-args")), 4))
+              wait(lambda: len(set(windows()) - before_w) == 1 and os.path.exists(os.path.join(stub, "work-args")), 4))
         check("inbox: ...with the item in its first prompt",
               "Help me with this item from my inbox" in open(os.path.join(stub, "work-args")).read())
         for new in set(windows()) - before_w:
             tmux("kill-window", "-t", new, check=False)
         tmux("select-window", "-t", cur)
 
-        # Refresh from the popup, and stop it.
+        # Refresh from the popup, and stop it; your list is not touched.
+        mine = order()
         c.buf = b""
         c.prefix("I")
         wait(lambda: b"Inbox" in c.buf, 4)
@@ -1468,30 +1494,33 @@ def inbox_checks(c, W):
         check("inbox: r in the popup refreshes", wait(lambda: b"refreshing" in c.buf, 3), c.buf[-200:])
         c.send("r")
         st = os.path.join(box, "status.json")
-        check("inbox: r again stops it",
-              wait(lambda: json.load(open(st)).get("state") == "idle", 5), open(st).read())
+        check("inbox: r again stops it", wait(lambda: json.load(open(st)).get("state") == "idle", 5), open(st).read())
         check("inbox: stopping is not shown as a failure", json.load(open(st)).get("error") == "")
+        c.send("r")
+        wait(lambda: json.load(open(st)).get("state") == "running", 3)
+        check("inbox: a full refresh keeps your list and its order",
+              wait(lambda: json.load(open(st)).get("state") == "idle", 10) and order() == mine, str(order()))
         c.send("\x1b")
         time.sleep(0.4)
 
         # Auto refresh: off by default, on when asked (the scheduler calls auto).
         before = open(log).read().count("json-schema")
-        subprocess.run(["python3", "-I", py, "auto"], env=dict(tmux_env(), PATH=stub + os.pathsep + ENV["PATH"]))
+        env = dict(tmux_env(), PATH=stub + os.pathsep + ENV["PATH"])
+        subprocess.run(["python3", "-I", py, "auto"], env=env)
         time.sleep(1)
         check("inbox: no refresh by itself unless asked", open(log).read().count("json-schema") == before)
-        cfg = os.path.join(box, "settings.json")
-        json.dump({"auto_refresh_minutes": 1}, open(cfg, "w"))
-        it = json.load(open(os.path.join(box, "items.json")))
+        json.dump({"auto_refresh_minutes": 1}, open(os.path.join(box, "settings.json"), "w"))
+        it = jl("items.json", {})
         it["refreshed_at"] = int(time.time()) - 120
         json.dump(it, open(os.path.join(box, "items.json"), "w"))
-        s = json.load(open(st)); s["started"] = 0; json.dump(s, open(st, "w"))
-        subprocess.run(["python3", "-I", py, "auto"], env=dict(tmux_env(), PATH=stub + os.pathsep + ENV["PATH"]))
+        s_ = json.load(open(st)); s_["started"] = 0; json.dump(s_, open(st, "w"))
+        subprocess.run(["python3", "-I", py, "auto"], env=env)
         check("inbox: with auto refresh on, it refreshes when due",
               wait(lambda: open(log).read().count("json-schema") > before, 5))
         wait(lambda: json.load(open(st)).get("state") == "idle", 8)
         check("inbox: files are private to you",
               all(os.stat(os.path.join(box, f)).st_mode & 0o777 == 0o600
-                  for f in ("items.json", "prefs.json", "notes.json")))
+                  for f in ("items.json", "prefs.json", "notes.json", "order.json", "manual.json")))
     finally:
         subprocess.run(["python3", "-I", py, "cancel"], env=tmux_env())
         if server_path:

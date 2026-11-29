@@ -290,21 +290,20 @@ EOF
 
   # INBOX: counts by priority from inbox.py's summary, [↻] refreshes.
   line ""
-  ib0="" ib1="" ib2="" ib3="" ibst="" ibat=""
+  ibnew="" ibtodo="" ibp0="" ibst="" ibat=""
   [ -f "$HOME/.tmux/claude-sidebar-inbox/summary.txt" ] &&
-    IFS='|' read -r ib0 ib1 ib2 ib3 ibst ibat < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
+    IFS='|' read -r ibnew ibtodo ibp0 ibst ibat < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
   if [ "$ibst" = running ]; then
     ibt="${ORANGE}↻ refreshing…${R}" ibn=13
-  elif [ -z "$ibat" ]; then
+  elif [ -z "$ibat" ] && [ "${ibnew:-0}${ibtodo:-0}" = 00 ]; then
     ibt="${GREY}press [↻] to fill${R}" ibn=17
-  elif [ "$((ib0 + ib1 + ib2 + ib3))" = 0 ]; then
-    ibt="${GREEN}all clear${R}" ibn=9
   else
-    ibt="" ibn=0
-    [ "${ib0:-0}" != 0 ] && ibt="$ibt${BRED}P0${R} $ib0 " && ibn=$((ibn + 4 + ${#ib0}))
-    [ "${ib1:-0}" != 0 ] && ibt="$ibt${YELLOW}P1${R} $ib1 " && ibn=$((ibn + 4 + ${#ib1}))
-    ibr=$((${ib2:-0} + ${ib3:-0}))
-    [ "$ibr" != 0 ] && ibt="$ibt${GREY}+$ibr${R}" && ibn=$((ibn + 1 + ${#ibr}))
+    # "3 new · 12 to do": new ones to triage, and your list (red if urgent).
+    ibt="" ibn=0 ibtodo=${ibtodo:-0}
+    if [ "${ibnew:-0}" != 0 ]; then ibt="${YELLOW}${ibnew} new${R} ${GREY}·${R} "; ibn=$((${#ibnew} + 7)); fi
+    if [ "${ibp0:-0}" != 0 ]; then tc="$BRED"; else tc=""; fi
+    ibt="$ibt${tc}${ibtodo}${R} to do"
+    ibn=$((ibn + ${#ibtodo} + 6))
   fi
   pad_ $((inner - 9 - 9 - ibn))
   line " ${CYAN}▤ INBOX${R} ${ibt}${P}${GREY}[${R}↻${GREY}][${R}open${GREY}]${R}"
