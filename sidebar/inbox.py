@@ -948,6 +948,97 @@ def syncing(st=None):
     return running_job("syncstat", st)
 
 
+def describe_step(name, args, servers=()):
+    """A tool call, in words: "Slack: search messages (from:carol)", "$ gh search prs"."""
+    args = args if isinstance(args, dict) else {}
+    if name == "Bash":
+        return "$ " + " ".join(str(args.get("command", "")).split())[:100]
+    if name == "StructuredOutput":
+        return "writing down what it found"
+    m = re.match(r"^mcp__(.+?)__(.+)$", name)
+    if not m:
+        return name
+    prefix, tool = m.groups()
+    server = next((s_ for s_ in servers if tool_prefix(s_) == prefix), prefix)
+    server = re.sub(r"^claude\.ai ", "", server)
+    words = tool.replace("_", " ").replace("-", " ").strip()
+    if words.lower().startswith(server.lower() + " "):          # asana_get_tasks -> get tasks
+        words = words[len(server) + 1:]
+    key = next((args[k] for k in ("query", "text", "q", "name", "task", "channel", "repo", "id", "permalink")
+                if isinstance(args.get(k), (str, int)) and str(args.get(k)).strip()), "")
+    return "%s: %s%s" % (server[:1].upper() + server[1:], words, (" (%s)" % str(key)[:60]) if key else "")
+
+
+def run_claude(args, key, timeout, servers=()):
+    """Run `claude -p` (stream-json), noting each step it takes in the state
+    file key, so you can watch it (v in the inbox). Returns (result, error)."""
+    args = args[:2] + ["--output-format", "stream-json", "--verbose"] + args[2:]
+    steps, data = [], None
+    t0 = time.time()
+
+    def note(**kv):
+        st = load(key, {})
+        st.update(kv, steps=steps[-60:])
+        save(key, st)
+
+    try:
+        log = open(F["synclog" if key == "syncstat" else "log"], "w")
+    except OSError:
+        log = subprocess.DEVNULL
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
+                                cwd=HOME, env=claude_env())
+    except OSError as e:
+        return None, str(e)
+    timer = __import__("threading").Timer(timeout, proc.kill)
+    timer.start()
+    pending = {}
+    try:
+        for raw in proc.stdout:
+            try:
+                ev = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            kind = ev.get("type")
+            content = (ev.get("message") or {}).get("content") or []
+            if kind == "assistant":
+                for c in content if isinstance(content, list) else []:
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        what = describe_step(c.get("name", ""), c.get("input"), servers)
+                        pending[c.get("id")] = len(steps)
+                        steps.append({"t": int(time.time() - t0), "what": what, "ok": None})
+                        note(step=what)
+            elif kind == "user":
+                for c in content if isinstance(content, list) else []:
+                    if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in pending:
+                        n = pending.pop(c["tool_use_id"])
+                        steps[n]["ok"] = not c.get("is_error")
+                        if c.get("is_error"):
+                            txt = c.get("content")
+                            if isinstance(txt, list):
+                                txt = " ".join(str(x.get("text", "")) for x in txt if isinstance(x, dict))
+                            steps[n]["note"] = " ".join(str(txt).split())[:120]
+                        note()
+            elif kind == "result":
+                data = ev.get("structured_output")
+                if not isinstance(data, dict):
+                    data = extract_json(str(ev.get("result", "")))
+                for d in ev.get("permission_denials") or []:
+                    if isinstance(d, dict):
+                        steps.append({"t": int(time.time() - t0), "ok": False, "note": "not allowed",
+                                      "what": describe_step(d.get("tool_name", ""), d.get("tool_input"), servers)})
+        proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+        if log is not subprocess.DEVNULL:
+            log.close()
+    note(step="")
+    if time.time() - t0 >= timeout - 1:
+        return None, "it took over %d minutes" % (timeout // 60)
+    return data, ""
+
+
 def extract_json(text):
     text = text.strip()
     try:
@@ -1014,7 +1105,9 @@ def refresh(background):
 
 
 def _finish(key, err):
-    save(key, {"state": "idle", "finished": int(time.time()), "error": err})
+    old = load(key, {})
+    save(key, {"state": "idle", "started": old.get("started", 0), "finished": int(time.time()),
+               "error": err, "steps": old.get("steps", [])})       # v shows the last run's steps
     write_summary()
 
 
@@ -1082,25 +1175,15 @@ def run_refresh():
     if not exe:
         return "claude is not on PATH"
     cfg = settings()
+    servers = mcp_servers(exe)
     args = [exe, "-p", "--model", cfg["model"], "--no-session-persistence",
             "--settings", '{"disableAllHooks": true}',
             "--json-schema", json.dumps(ITEMS_SCHEMA)]
-    args += permission_args(mcp_servers(exe))
+    args += permission_args(servers)
     args += ["--", refresh_prompt()]
-    try:
-        r = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=REFRESH_TIMEOUT, cwd=HOME,
-                           env=claude_env())
-    except subprocess.TimeoutExpired:
-        return "the refresh took over %d minutes" % (REFRESH_TIMEOUT // 60)
-    except OSError as e:
-        return str(e)
-    try:
-        with open(F["log"], "w") as f:
-            f.write(r.stderr.decode("utf-8", "replace")[-4000:])
-    except OSError:
-        pass
-    data = extract_json(r.stdout.decode("utf-8", "replace"))
+    data, err = run_claude(args, "status", REFRESH_TIMEOUT, servers)
+    if err:
+        return "the refresh: " + err
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         return "Claude did not return a list (see %s)" % F["log"]
     items = [clean_item(i) for i in data["items"] if isinstance(i, dict) and i.get("id")]
@@ -1215,20 +1298,10 @@ def run_sync(changes, auto_=False):
     args = [exe, "-p", "--model", cfg["model"], "--no-session-persistence",
             "--settings", '{"disableAllHooks": true}', "--json-schema", json.dumps(SYNC_SCHEMA)]
     args += sync_permission_args(server) + ["--", sync_prompt(changes)]
-    try:
-        r = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=SYNC_TIMEOUT, cwd=HOME, env=claude_env())
-    except subprocess.TimeoutExpired:
-        record_sync(changes, [], auto_, "it took over %d minutes" % (SYNC_TIMEOUT // 60))
-        return "the sync took over %d minutes" % (SYNC_TIMEOUT // 60)
-    except OSError as e:
-        return str(e)
-    try:
-        with open(F["synclog"], "w") as f:
-            f.write(r.stderr.decode("utf-8", "replace")[-4000:])
-    except OSError:
-        pass
-    data = extract_json(r.stdout.decode("utf-8", "replace"))
+    data, err = run_claude(args, "syncstat", SYNC_TIMEOUT, [server])
+    if err:
+        record_sync(changes, [], auto_, err)
+        return "the sync: " + err
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         record_sync(changes, [], auto_, "no answer")
         return "Claude did not say what it changed (see %s)" % F["synclog"]
@@ -1484,7 +1557,7 @@ def ui(stdscr, args):
     stdscr.timeout(1000)       # redraw each second: a background refresh lands live
     sel = top = 0
     view = None                # label of the current view
-    mode = "table"             # table | chat | filter | rules | sync
+    mode = "table"             # table | chat | filter | rules | sync | steps
     text = query = msg = ""
     rule_sel = plan_sel = 0
     step = 1                   # the way the selection last moved (it skips section lines)
@@ -1578,12 +1651,16 @@ def ui(stdscr, args):
         sst = load("syncstat", {})
         if syncing(sst):
             el = int(now - sst.get("started", now))
-            r = "⇅ syncing to %s… %ds" % (tname, el)
+            r = "⇅ syncing to %s… %ds · %s  (v steps)" % (tname, el, clip(sst.get("step") or "starting", max(10, w // 4)))
             put(0, max(10, w - len(r) - 3), r, pal["accent"] | bold)
         elif running:
             el = int(now - st.get("started", now))
-            r = "↻ refreshing… %s  (r to stop)" % ("%ds" % el if el < 60 else "%dm %02ds" % (el // 60, el % 60))
-            put(0, max(10, w - len(r) - 3), r, pal["accent"] | bold)
+            r = "↻ refreshing… %s" % ("%ds" % el if el < 60 else "%dm %02ds" % (el // 60, el % 60))
+            now_doing = clip(st.get("step") or "starting Claude Code", max(10, w // 3))
+            tail = " · %s  (v steps · r stop)" % now_doing
+            x0 = max(10, w - cwidth_s(r + tail) - 3)
+            put(0, x0, r, pal["accent"] | bold)
+            put(0, x0 + cwidth_s(r), tail, pal["accent"])
         elif st.get("error"):
             e = "last refresh failed: " + st["error"]
             put(0, max(10, w - min(len(e), w // 2) - 3), clip(e, w // 2), pal["P0"])
@@ -1598,7 +1675,39 @@ def ui(stdscr, args):
             put(1, x + 1, "filter: " + query, pal["accent"])
         put(2, 1, "─" * (w - 3), dim)
 
-        if mode == "sync":
+        if mode == "steps":
+            put(3, 1, "What it did", pal["cyan"] | bold)
+            put(3, 14, "every tool call of the last refresh and sync, live while they run · Esc back", dim)
+            y = 5
+            for label_, key_ in (("Refresh", "status"), ("Sync to %s" % (tname or "your tracker"), "syncstat")):
+                stx = load(key_, {})
+                if not stx.get("started"):
+                    continue
+                live = running_job(key_, stx)
+                took = int((now if live else stx.get("finished", now)) - stx["started"])
+                head = "%s · %s · %s" % (label_, "running now" if live else "%s ago" % ago(stx["started"], now),
+                                         "%ds so far" % took if live else "took %ds" % took)
+                if stx.get("error") and not live:
+                    head += " · " + stx["error"]
+                put(y, 2, head, bold)
+                y += 1
+                steps = stx.get("steps") or []
+                if not steps:
+                    put(y, 4, "starting Claude Code…" if live else "no tool calls", dim)
+                    y += 1
+                room = max(3, (h - 14) // 2)
+                for stp in steps[-room:]:
+                    mark = "…" if stp.get("ok") is None and live else ("✓" if stp.get("ok") else "✗")
+                    a = pal["P0"] if stp.get("ok") is False else (pal["accent"] if mark == "…" else 0)
+                    put(y, 4, "%4ss  %s %s" % (stp.get("t", ""), mark, stp.get("what", "")), a)
+                    if stp.get("note"):
+                        put(y, 8 + cwidth_s("%4ss  %s %s" % (stp.get("t", ""), mark, stp.get("what", ""))),
+                            clip(stp["note"], w // 2), pal["P0"])
+                    y += 1
+                y += 1
+            put(min(y, h - 5), 2, "A login or approval prompt from another app (1Password, Keychain, a browser) "
+                                  "comes from the step running at that moment.", dim)
+        elif mode == "sync":
             title = "Sync to %s" % tname
             put(3, 1, title, pal["cyan"] | bold)
             put(3, 3 + len(title), "what a sync changes there · space skip one · n never sync it"
@@ -1764,9 +1873,11 @@ def ui(stdscr, args):
                 curses.curs_set(0)
             except curses.error:
                 pass
-            put(h - 2, 1, "t tell it or ask (rules, your own to-dos)   n rules   / filter   r refresh   %sEsc close"
+            put(h - 2, 1, "t tell it or ask (rules, your own to-dos)   n rules   / filter   r refresh   v steps   %sEsc close"
                 % ("S sync to %s   " % tname if tname else ""), dim)
-        if mode == "sync":
+        if mode == "steps":
+            keys = "Esc back   r stop the refresh"
+        elif mode == "sync":
             keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
         elif view == "To do":
             keys = "↵ open  L linked  w work on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
@@ -1802,6 +1913,14 @@ def ui(stdscr, args):
                 text = ""
             elif isinstance(k, str) and k.isprintable():
                 text += k
+            continue
+        if mode == "steps":
+            if k in ("\x1b", "q", "v"):
+                mode = "table"
+            elif k == "r":
+                if running:
+                    cancel()
+                    msg = "Stopped the refresh."
             continue
         if mode == "sync":
             if k in ("\x1b", "q", "S"):
@@ -1865,6 +1984,8 @@ def ui(stdscr, args):
             mode, text = "filter", query
         elif k == "n":
             mode, rule_sel = "rules", 0
+        elif k == "v":
+            mode = "steps"
         elif k == "S":
             if tname:
                 mode, plan_sel, skipped = "sync", 0, set()

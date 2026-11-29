@@ -688,6 +688,35 @@ def menu_checks(c, W):
         c.send("r")
         check("menu: marking reviewed -> done",
               wait(lambda: fmt(target, "#{@claude_state}") == "done", 3), fmt(target, "#{@claude_state}"))
+        # Close all below: the rows under the one you right-click, never the window you are on.
+        extra = [tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", n_, "-t", "work:%d" % i_).strip()
+                 for i_, n_ in ((90, "below-a"), (91, "below-b"), (92, "below-c"))]   # last in the list
+        wait(lambda: all(sidebar_panes(w_) for w_ in extra), 5)
+        tmux("select-window", "-t", extra[2])              # you are on below-c
+        wait(lambda: current_window() == extra[2], 3)
+        y = wait(lambda: name_rows(["below-a"])[0], 4)
+        wait(lambda: "=" + extra[2] + "=" in tmux("show", "-pqv", "-t", sidebar_panes(extra[2])[0], "@sidebar_rows"), 3)
+        right_click(5, y)
+        check("menu: offers 'Close all below' on a row with rows under it",
+              wait(lambda: b"Close all below" in c.buf, 3), c.buf[-400:])
+        c.send("b")
+        check("menu: it asks first, counting only what it will close (not the window you are on)",
+              wait(lambda: b'Close the 1 window below "below-a"' in c.buf, 3), c.buf[-300:])
+        c.send("y")
+        check("menu: y closes the windows below it",
+              wait(lambda: extra[1] not in windows(), 4), str(windows()))
+        check("menu: ...but not the one you right-clicked, nor the one you are on",
+              extra[0] in windows() and extra[2] in windows() and current_window() == extra[2])
+        y = wait(lambda: name_rows(["below-c"])[0], 4)
+        right_click(5, y)
+        wait(lambda: b"Move down" in c.buf, 3)
+        check("menu: no 'Close all below' on the last row", b"Close all below" not in c.buf)
+        c.send("\x1b")
+        time.sleep(0.3)
+        tmux("select-window", "-t", cur)
+        for w_ in (extra[0], extra[2]):
+            tmux("kill-window", "-t", w_, check=False)
+        wait(lambda: current_window() == cur, 3)
         # Outside the sidebar the right-click menu is tmux's own.
         right_click(W + 20, 8)
         check("menu: right-click in a main pane still shows tmux's pane menu",
@@ -1377,8 +1406,9 @@ def inbox_checks(c, W):
     with open(os.path.join(stub, "claude"), "w") as f:
         f.write('#!/bin/sh\n{ echo "CALL"; printf "%%s\\n" "$@"; } >> %s\n'
                 'if [ "$1" = mcp ]; then echo "claude.ai Slack: https://mcp.example.com - ok - ✓ Connected"; exit 0; fi\n'
-                'case "$*" in *add_rules*) cat %s/chat.json ;; *\\"results\\"*) cat %s/sync.json ;;\n'
-                '  *json-schema*) sleep 3; cat %s/items.json ;;\n'
+                'case "$*" in *add_rules*) cat %s/chat.json ;;\n'
+                '  *\\"results\\"*) printf \'{"type":"result","structured_output":%%s}\\n\' "$(cat %s/sync.json)" ;;\n'
+                '  *json-schema*) sleep 3; printf \'{"type":"result","structured_output":%%s}\\n\' "$(cat %s/items.json)" ;;\n'
                 '  *) printf "%%s\\n" "$@" > %s/work-args; exec sleep 300 ;; esac\n' % (log, stub, stub, stub, stub))
     with open(os.path.join(stub, "opener"), "w") as f:
         f.write('#!/bin/sh\necho "$1" >> %s\n' % opened)

@@ -26,6 +26,7 @@
 #                                     in the sidebar's list
 #   sidebar.sh jump <n> <client>      go to the n-th window in the list
 #   sidebar.sh inbox <client>         open the inbox popup (inbox.py)
+#   sidebar.sh kill-windows <id>...    close these windows (Close all below)
 #   sidebar.sh stale ask|close <client>  close the stale windows of the
 #                                     client's session (ask confirms first)
 #   sidebar.sh stale days N|load      how many days without a status change
@@ -504,7 +505,45 @@ act() {
       name=$(tmux display-message -p -t "$win" '#{window_name}' | sed 's/#/##/g')
       tmux confirm-before -t "$client" \
         -p "Close \"$name\" and stop everything running in it? (y/n)" "kill-window -t $win" ;;
+    close-below) close_below "$win" "$client" ;;
   esac
+  return 0
+}
+
+# The windows the sidebar showed below $1 when you right-clicked it (only
+# rows you could see: nothing hidden or off screen is touched).
+below() {
+  rows=$(tmux show-option -gqv @sidebar_menu_rows)
+  printf '%s\n' $rows | cut -d= -f2 | sed -n "/^$1\$/,\$p" | sed 1d | grep '^@[0-9]'
+  return 0
+}
+
+close_below() {
+  win="$1" client="$2"
+  here=$(tmux display -p -c "$client" '#{window_id}' 2>/dev/null)
+  ids=$(below "$win" | grep -vx -- "$here" | grep .)
+  [ -n "$ids" ] || { tmux display-message -c "$client" "No windows below this one to close"; return 0; }
+  n=$(printf '%s\n' "$ids" | grep -c .)
+  busy=0
+  for w in $ids; do
+    case "$(tmux display -p -t "$w" '#{@claude_state}')" in working|needs) busy=$((busy + 1)) ;; esac
+  done
+  name=$(tmux display-message -p -t "$win" '#{window_name}' | sed 's/#/##/g')
+  if [ "$n" = 1 ]; then count="the 1 window"; else count="the $n windows"; fi
+  note=""
+  [ "$busy" -gt 0 ] && note=" ($busy still working or waiting for you)"
+  # The windows are the ones you saw below it now, not whatever is there by "y".
+  tmux confirm-before -t "$client" \
+    -p "Close $count below \"$name\"$note and stop everything running in them? (y/n)" \
+    "run-shell -b \"'$DIR/sidebar.sh' kill-windows $(printf '%s ' $ids)\""
+  return 0
+}
+
+kill_windows() {
+  for w in "$@"; do
+    case "$w" in @[0-9]*) tmux kill-window -t "$w" 2>/dev/null ;; esac
+  done
+  wake
   return 0
 }
 
@@ -554,6 +593,7 @@ case "$cmd" in
   inbox) inbox "$@" ;;
   jump) jump "$@" ;;
   stale) stale "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox" >&2; exit 2 ;;
+  kill-windows) kill_windows "$@" ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows" >&2; exit 2 ;;
 esac
 exit 0

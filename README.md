@@ -123,6 +123,11 @@ From the top:
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
     (`r` again stops it). It can also refresh by itself: tell it "refresh
     every 30 minutes" (off by default).
+  - **See what it is doing**: while a refresh or sync runs, the top line
+    shows the step it is on ("Slack: search messages (to:me)", "$ gh search
+    prs ..."), and `v` lists every tool call of the last refresh and sync,
+    with what was refused and why. A login or approval prompt from another
+    app (1Password, Keychain, a browser) comes from the step running then.
   - **Your task tracker, both ways** (Asana by default; Jira or anything
     with an MCP connector; or none):
     - **In**: your *To do* list takes the sections of your own task list
@@ -210,8 +215,10 @@ From the top:
     resume|delete|list|parse`.
 - **Right-click a window row** for a menu: switch to it, mark it reviewed or
   wrapped up (or all reviewed), move it up, down or to the top (this changes
-  the tmux window numbers), rename or close it, and turn the AI check on or
-  off. Right-click elsewhere still shows tmux's own menu.
+  the tmux window numbers), rename or close it, close every window listed
+  below it (a quick clean-up: it asks first, says how many are still
+  working, and never closes the window you are on), and turn the AI check
+  on or off. Right-click elsewhere still shows tmux's own menu.
 - **Click a window row** to switch to it. **Click a key row** to do the same as
   typing `Ctrl-b` and that key. Clicking the sidebar never moves keyboard focus
   into it.
@@ -250,7 +257,7 @@ From the top:
 
 Right-click on a window row:
 
-![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, and turn off the AI follow-up check.](docs/menu.png)
+![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn off the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
 `Ctrl-b I`, `Ctrl-b F` and `Ctrl-b T`.

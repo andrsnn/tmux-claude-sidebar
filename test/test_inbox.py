@@ -4,6 +4,7 @@
     python3 test/test_inbox.py
 """
 import importlib.util
+import json
 import os
 import shutil
 import tempfile
@@ -459,6 +460,34 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.show_state({"kind": "DM", "state": "DM unanswered"}), "DM unanswered")
         self.assertEqual(self.m.project_of({"group": "Doing"}), "", "a section alone is not a project")
         self.assertEqual(self.m.project_of({"group": "Platform > Doing"}), "Platform")
+
+    def test_you_can_see_each_step(self):
+        """A refresh notes each tool call as it goes, refused ones too (v in the inbox)."""
+        self.assertEqual(self.m.describe_step("mcp__claude_ai_Slack__slack_search_messages", {"query": "to:me"},
+                                              ["claude.ai Slack"]), "Slack: search messages (to:me)")
+        self.assertEqual(self.m.describe_step("Bash", {"command": "gh search prs  --review-requested=@me"}),
+                         "$ gh search prs --review-requested=@me")
+        bin_ = os.path.join(self.home, "bin")
+        os.makedirs(bin_)
+        events = [
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Bash",
+                                                            "input": {"command": "gh search prs"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "ok"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b", "name": "mcp__slack__post_message",
+                                                            "input": {"channel": "#eng"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "is_error": True,
+                                                      "content": "Permission to use mcp__slack__post_message denied"}]}},
+            {"type": "result", "structured_output": {"items": [], "sources": []}}]
+        fake = os.path.join(bin_, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\n" % "\n".join(json.dumps(e) for e in events))
+        os.chmod(fake, 0o755)
+        data, err = self.m.run_claude([fake, "-p"], "status", 30, ["slack"])
+        self.assertEqual((data, err), ({"items": [], "sources": []}, ""))
+        steps = self.m.load("status", {})["steps"]
+        self.assertEqual([(s_["what"], s_["ok"]) for s_ in steps],
+                         [("$ gh search prs", True), ("Slack: post message (#eng)", False)])
+        self.assertIn("denied", steps[1]["note"])
 
 
 if __name__ == "__main__":
