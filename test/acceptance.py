@@ -204,7 +204,11 @@ def run(c, work, proj):
     if not os.path.exists(WIDTH_FILE):
         check("default width is 40", W == 40, str(W))
     check("sidebar is not the active pane", fmt("work:1", "#{@sidebar}") != "1")
-    check("window named from directory, proj- stripped",
+    check("window named from its directory",
+          wait(lambda: fmt("work:1", "#{window_name}") == "proj-churn"),
+          fmt("work:1", "#{window_name}"))
+    tmux("set", "-g", "@claude_sidebar_strip_prefix", "proj-")
+    check("...without a prefix you set (@claude_sidebar_strip_prefix)",
           wait(lambda: fmt("work:1", "#{window_name}") == "churn"),
           fmt("work:1", "#{window_name}"))
 

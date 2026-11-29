@@ -8,7 +8,7 @@ looked at it, and an AI check tells you whether the work is wrapped up or you
 should come back to it. Scheduled tasks run a prompt or skill for you on a
 cadence ("wrap up the day at 5:30", "are my PRs rebased?").
 
-![The sidebar next to a Claude Code session. Four windows show done, needs you, done and idle, and window 2's tab in the status bar is yellow because its bell rang.](docs/screenshot.png)
+![The sidebar next to a terminal, with made-up windows: one needs you, two finished turns are unread, one waits for you to come back to it, one is working, the rest are done or idle; below, the inbox line and the scheduled tasks.](docs/screenshot.png)
 
 ## What the sidebar shows
 
@@ -226,8 +226,9 @@ From the top:
   windows follow the current setting.
 - **Window names** come from the title Claude Code gives its session, like
   Terminal tabs do. Until Claude sets a title, the window is named after its
-  directory, with a leading `proj-` removed. `Ctrl-b ,` renames a window and
-  the name then stays fixed.
+  directory. If your worktree directories share a prefix (`myrepo-feature`),
+  `set -g @claude_sidebar_strip_prefix 'myrepo-'` in `~/.tmux.conf` leaves it
+  out. `Ctrl-b ,` renames a window and the name then stays fixed.
 - A permission prompt in a background window rings the terminal bell, so its
   tab in the status bar turns yellow with a `!`.
 
