@@ -181,8 +181,21 @@ reaches the user only through a team (code owners, `review-requested` but not \
 `user-review-requested`) gets kind "team review" and priority P3 unless the \
 rules below say otherwise. Use GitHub tools if you have them, otherwise the \
 gh CLI, e.g. `gh search prs --review-requested=@me --state=open`.
-- slack: messages from the last 7 days that mention or DM the user and still \
-look unanswered, and items they saved for later.
+- slack: the conversations the user is part of, from the last 7 days, that \
+are waiting on them:
+  - DMs and group DMs;
+  - messages that @mention them (a mention of a group they are in: kind \
+"group mention", P3 unless the rules say otherwise);
+  - threads they started or replied in that have new replies since their \
+last message;
+  - channels they posted in, where someone answered them or the discussion \
+they were in went on and seems to need them;
+  - messages they saved for later.
+  Skip what they already answered (they had the last word), what is \
+resolved, bots, and @here or @channel announcements that ask nothing of \
+them. One item per conversation: for a thread, the id is the permalink of \
+its first message. kind: "DM", "mention", "group mention", "thread", \
+"channel" or "saved"; title: who, then the gist of what they need.
 - email: unread or flagged mail from the last 3 days that asks the user \
 something or needs a reply. Skip newsletters, notifications and automated mail.
 {task_source}- incident: open incidents that involve the user (on call, assigned, paged).

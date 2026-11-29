@@ -166,6 +166,8 @@ class Inbox(unittest.TestCase):
         self.assertIn("user-review-requested:@me", p)
         self.assertIn('kind "team review" and priority P3', p)
         self.assertIn("- email:", p)
+        self.assertIn("threads they started or replied in", p, "Slack: your threads and channels too")
+        self.assertIn("channels they posted in", p)
         self.assertIn("Read only. Never post", p)
 
     def test_read_only_permissions(self):

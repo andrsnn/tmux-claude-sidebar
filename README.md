@@ -90,7 +90,10 @@ From the top:
 - **Inbox** (`Ctrl-b I`): a single pane for what wants you, gathered by
   Claude Code from your MCP connectors (GitHub, Slack, email, Asana, an
   incident tool, whatever you have connected; pull requests also through
-  `gh`).
+  `gh`). From Slack it takes the conversations you are part of and that wait
+  on you: DMs, @mentions, threads you started or replied in that have new
+  replies, channels where someone answered you, and saved messages; not
+  what you already answered.
 
   ![The inbox popup with made-up items: the to-do list in the sections of an Asana task list (Recently assigned, Doing, Up next, Later), an incident pinned on top, marks for what a sync would create, tabs for To do, New and each source and Asana project, and the chosen item's details.](docs/inbox.png)
 
