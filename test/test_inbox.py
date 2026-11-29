@@ -385,6 +385,81 @@ class Inbox(unittest.TestCase):
         self.assertNotIn("- task:", p)
         self.assertNotIn("my_sections", p)
 
+    # ---- what the end-to-end run taught ----
+
+    def test_a_guess_never_hides_an_ask(self):
+        """A refresh guessing a task covers a DM links them; it does not hide the DM."""
+        self.tracker_setup()
+        items = self.m.load("items", {})["items"]
+        items.append(item("slack:dm", "slack", "P0", "Own the cache PR review today", who="carol",
+                          task_url="https://t.example.com/1", url="https://example.com/dm"))
+        self.m.save("items", {"items": items, "sources": []})
+        self.m.fold(self.m.all_items())
+        todo, new = self.m.current()[:2]
+        self.assertIn("slack:dm", self.ids(new), "a guess links, it does not fold")
+        dm = next(i for i in new if i["id"] == "slack:dm")
+        self.assertEqual(dm["task_url"], "https://t.example.com/1")
+        self.m.save("order", [self.m.MARK + "Doing", "slack:dm"])
+        self.assertEqual(self.m.sync_plan(), [], "...and no second task is made for it")
+
+    def test_a_task_shows_the_urgency_of_what_it_is_about(self):
+        self.tracker_setup()
+        items = self.m.load("items", {})["items"]
+        for i in items:
+            if i["id"] == "https://example.com/pr/1":
+                i.update(priority="P0", state="review requested", who="alice", updated="2026-01-03T10:00:00Z")
+        self.m.save("items", {"items": items, "sources": []})
+        self.m.fold(items)
+        todo, new = self.m.current()[:2]
+        t = next(i for i in new if i["id"] == "https://t.example.com/1")
+        self.assertEqual((t["priority"], t["who"], t["also_url"]), ("P0", "alice", "https://example.com/pr/1"))
+        self.assertIn("review requested", t["state"])
+        prs = dict(self.m.views(todo, new))["PRs"]
+        pr = next(i for i in prs if i["id"] == "https://example.com/pr/1")
+        self.assertEqual((pr["list"], pr["task_id"]), ("linked", "https://t.example.com/1"),
+                         "still in the PRs tab, marked as part of the task")
+
+    def test_tasks_you_already_sorted_skip_triage(self):
+        M = self.m.MARK
+        new_items = [item("https://t.example.com/1", "task", "P2", "In Doing", section="Doing"),
+                     item("https://t.example.com/2", "task", "P0", "Also in Doing", section="Doing"),
+                     item("https://t.example.com/3", "task", "P2", "Just assigned", section="Recently assigned")]
+        self.m.merge_refresh(new_items, [{"source": "task", "ok": True}],
+                             sections=["Recently assigned", "Doing", "Later"])
+        todo, new = self.m.current()[:2]
+        self.assertEqual(self.ids(todo), ["https://t.example.com/2", "https://t.example.com/1"],
+                         "sorted in the tracker: on your list, by priority")
+        self.assertEqual([i["id"] for i in new if i["source"] == "task"], ["https://t.example.com/3"],
+                         "the tracker's pile of new things: triage")
+        # Moving it out of "Recently assigned" in the tracker is triaging it.
+        moved = [dict(i, section="Later") if i["id"].endswith("/3") else i for i in new_items]
+        self.m.merge_refresh(moved, [{"source": "task", "ok": True}],
+                             sections=["Recently assigned", "Doing", "Later"])
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "https://t.example.com/3"), "Later")
+        self.assertEqual(self.m.default_section(["Recently assigned", "Doing"]), "Doing")
+        self.m.accept("slack:1", urgent=True)
+        self.assertEqual(self.m.load("order", [])[:2], [M + "Recently assigned", M + "Doing"])
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:1"), "Doing",
+                         "urgent: top of the first working section")
+
+    def test_moving_a_linked_row_moves_its_task(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Doing", "slack:9", M + "Later"])
+        plan = self.m.sync_plan()
+        self.m.record_sync(plan, [{"id": "c1", "ok": True, "task_url": "https://t.example.com/50"}])
+        self.assertEqual(self.m.sync_plan(), [])
+        self.m.move("slack:9", 1)                     # down into Later
+        self.assertEqual([(c["op"], c["task"], c["section"]) for c in self.m.sync_plan()],
+                         [("move", "https://t.example.com/50", "Later")])
+
+    def test_kind_tags(self):
+        self.assertEqual(self.m.show_state({"kind": "team review", "state": "CI passing"}), "team review · CI passing")
+        self.assertEqual(self.m.show_state({"kind": "review requested", "state": ""}), "your review")
+        self.assertEqual(self.m.show_state({"kind": "DM", "state": "DM unanswered"}), "DM unanswered")
+        self.assertEqual(self.m.project_of({"group": "Doing"}), "", "a section alone is not a project")
+        self.assertEqual(self.m.project_of({"group": "Platform > Doing"}), "Platform")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

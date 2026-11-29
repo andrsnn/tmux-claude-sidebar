@@ -106,7 +106,9 @@ From the top:
     resolved at the source (PR merged, message answered) it leaves the
     lists; if a source could not be read, its items stay as they were.
   - **Views**: `Tab` moves through To do, New, each source and each Asana
-    project (a small Asana viewer). `Enter` opens the link, `w` starts a
+    project (a small Asana viewer). STATE starts with how it reaches you:
+    "your review" or "team review" (code owners), "yours", "@you", "@team",
+    "DM", "thread", "assigned". `Enter` opens the link, `w` starts a
     Claude window on the item, `1`-`4` sets the priority, `s` snoozes until
     tomorrow, `/` filters, `u` undoes.
   - **Tell it what is relevant**: press `t` and type, e.g. "PRs that only
@@ -123,12 +125,18 @@ From the top:
     every 30 minutes" (off by default).
   - **Your task tracker, both ways** (Asana by default; Jira or anything
     with an MCP connector; or none):
-    - **In**: tasks assigned to you show up in *New*, including ones
-      someone else just assigned you. Your *To do* list takes the sections
-      of your own task list ("My tasks": e.g. Doing, Up next, Later); `J`/`K`
-      move items across them. A task moved in the tracker moves here too.
-    - **One row per thing**: a PR or thread a task already links to is
-      shown as that task (`L` opens the linked thing).
+    - **In**: your *To do* list takes the sections of your own task list
+      ("My tasks": e.g. Doing, Up next, Later), and the tasks you already
+      sorted there are on it, in their sections. What someone just assigned
+      you ("Recently assigned") comes in as *New*, to triage; moving it to
+      a section in the tracker triages it here too. `J`/`K` move items
+      across sections, and a task moved in the tracker moves here.
+    - **One row per thing**: a PR or thread a task links to is shown as
+      that task, with the urgency, state and person of what it is about
+      (`L` opens the PR or thread; it also stays in its own tab, so your
+      reviews are all under PRs). If a refresh only guesses that a task
+      covers something, they are linked but both stay: no second task is
+      made, and a message from your manager is never hidden behind a task.
     - **Out, only when you say so**: `S` shows what a sync would change in
       the tracker: `+` create a task for each to-do item without one (in
       the section you put it in), `→` move a task to the section you moved
