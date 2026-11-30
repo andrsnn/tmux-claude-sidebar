@@ -972,6 +972,8 @@ def claude_cmd():
             words = [os.path.expanduser(w) for w in shlex.split(c)]
         except ValueError:
             words = []
+        if words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = ["env"] + words           # VAR=value first: run through env
         if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
             return words
         return None                       # yours cannot be run: say so, do not go around it
@@ -982,27 +984,55 @@ def claude_cmd():
 CMD_FILE = os.path.join(HOME, ".tmux", "claude-sidebar-command")
 
 
+def is_assignment(word):
+    return bool(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word))
+
+
+def shell_knows(name):
+    """Your login shell, if it knows name as a function or alias (not a program)."""
+    sh = os.environ.get("SHELL") or "/bin/sh"
+    try:
+        r = subprocess.run([sh, "-ic", "command -v -- %s" % shlex.quote(name)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    out = r.stdout.decode("utf-8", "replace").strip().splitlines()
+    return sh if r.returncode == 0 and out and "/" not in out[-1].split("=")[0] else ""
+
+
 def set_claude_command(text):
-    """Save how to start Claude Code ("" = plain claude). Returns an error or ""."""
+    """Save how to start Claude Code ("" = plain claude). It may start with
+    VAR=value words (run through env), or be a function or alias of your
+    shell (run through it). Returns (error, what was saved)."""
     text = " ".join(text.split())
-    if text:
-        try:
-            words = [os.path.expanduser(w) for w in shlex.split(text)]
-        except ValueError as e:
-            return "Not saved: %s." % e
-        if not words or not (shutil.which(words[0]) or os.path.isfile(words[0])):
-            return "Not saved: cannot find %s." % (words[0] if words else "a command")
-        os.makedirs(os.path.dirname(CMD_FILE), exist_ok=True)
-        with open(CMD_FILE, "w") as f:
-            f.write(text + "\n")
-        tmux("set-option", "-g", "@claude_sidebar_command", text)
-    else:
+    if not text:
         try:
             os.remove(CMD_FILE)
         except OSError:
             pass
         tmux("set-option", "-gu", "@claude_sidebar_command")
-    return ""
+        return "", ""
+    try:
+        words = shlex.split(text)
+    except ValueError as e:
+        return "Not saved: %s." % e, ""
+    if words and is_assignment(words[0]):
+        words = ["env"] + words
+        text = "env " + text
+    prog = next((w for w in words[1:] if not is_assignment(w)), "") if words[0] == "env" else words[0]
+    found = lambda w: bool(w) and bool(shutil.which(os.path.expanduser(w)) or os.path.isfile(os.path.expanduser(w)))
+    if not found(prog):
+        sh = shell_knows(prog) if words[0] != "env" else ""
+        if not sh:
+            return ("Not saved: cannot find %s (a program, or a function or alias of your shell)." %
+                    (prog or "a command")), ""
+        # A shell function or alias: run it through your shell, with Claude's arguments after it.
+        text = " ".join(shlex.quote(w) for w in [sh, "-ic", text + ' "$@"', prog])
+    os.makedirs(os.path.dirname(CMD_FILE), exist_ok=True)
+    with open(CMD_FILE, "w") as f:
+        f.write(text + "\n")
+    tmux("set-option", "-g", "@claude_sidebar_command", text)
+    return "", text
 
 
 def claude_command_text():
@@ -2106,8 +2136,8 @@ def ui(stdscr, args):
                 mode, text = "table", ""
             elif k in ("\n", "\r", curses.KEY_ENTER):
                 if mode == "command":
-                    err = set_claude_command(text)
-                    msg = err or ("Claude Code starts with: %s" % text.strip() if text.strip()
+                    err, saved = set_claude_command(text)
+                    msg = err or ("Claude Code starts with: %s" % saved if saved
                                   else "Claude Code starts as plain claude.")
                     mode, text = "table", ""
                 elif mode == "filter":

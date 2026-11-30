@@ -344,8 +344,11 @@ start; `v` in the inbox shows the one in use. Or set it in `~/.tmux.conf`:
 set -g @claude_sidebar_command 'op run --env-file ~/.config/claude.env -- claude'
 ```
 
-The wrapper must be a program (a script), not a shell alias, and end by
-running claude with the arguments it was given (`exec claude "$@"`).
+It can be a program or script (ending with `exec claude "$@"`), a command
+that starts with `VAR=value` words (`GH_TOKEN='op://...' op run -- claude`),
+or the name of a function or alias in your shell (`agent`): that one is run
+through your shell (`zsh -ic 'agent "$@"' agent`), which loads your shell's
+config each time, so a script starts faster.
 
 It is used as is, with Claude's arguments after it. If it cannot be run, the
 inbox says so rather than starting plain `claude`, and a wrapper's own error

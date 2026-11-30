@@ -543,16 +543,45 @@ class Inbox(unittest.TestCase):
 
     def test_set_the_claude_command(self):
         """C in the inbox: saved to a file (and the tmux option), checked first."""
-        self.assertIn("cannot find", self.m.set_claude_command("no-such-wrapper --x"))
+        err, _ = self.m.set_claude_command("no-such-wrapper --x")
+        self.assertIn("cannot find", err)
         self.assertFalse(os.path.exists(self.m.CMD_FILE), "a command that cannot run is not saved")
         wrap = os.path.join(self.home, "wrap")
         with open(wrap, "w") as f:
             f.write("#!/bin/sh\nexec true\n")
         os.chmod(wrap, 0o755)
-        self.assertEqual(self.m.set_claude_command(wrap + "  --flag"), "")
+        self.assertEqual(self.m.set_claude_command(wrap + "  --flag"), ("", wrap + " --flag"))
         self.assertEqual(open(self.m.CMD_FILE).read().strip(), wrap + " --flag")
-        self.assertEqual(self.m.set_claude_command(""), "")
+        self.assertEqual(self.m.set_claude_command(""), ("", ""))
         self.assertFalse(os.path.exists(self.m.CMD_FILE), "empty: back to plain claude")
+
+    def test_claude_command_with_variables_or_a_shell_function(self):
+        """A function body (VAR=value op run -- claude) or a shell function's name both work."""
+        err, saved = self.m.set_claude_command("GH_TOKEN='op://Vault/GitHub CLI/credential' true --x")
+        self.assertEqual(err, "")
+        self.assertEqual(saved, "env GH_TOKEN='op://Vault/GitHub CLI/credential' true --x")
+        import shutil as sh_
+        shell = sh_.which("zsh") or sh_.which("bash")
+        rc = ".zshrc" if shell.endswith("zsh") else ".bashrc"
+        with open(os.path.join(self.home, rc), "w") as f:
+            f.write('agent () {\n  GREETING=hello printenv GREETING; echo "args:$*"\n}\n')
+        old = (os.environ.get("HOME"), os.environ.get("SHELL"), os.environ.get("ZDOTDIR"))
+        os.environ.update(HOME=self.home, SHELL=shell, ZDOTDIR=self.home)
+        try:
+            err, saved = self.m.set_claude_command("agent")
+            self.assertEqual(err, "", "a function of your shell is found")
+            self.assertTrue(saved.startswith(shell + " -ic"), saved)
+            words = __import__("shlex").split(saved)
+            out = __import__("subprocess").run(words + ["-p", "two words"], stdout=-1, stderr=-3).stdout.decode()
+            self.assertIn("hello", out)
+            self.assertIn("args:-p two words", out, "Claude's arguments reach the function")
+        finally:
+            for k, v in zip(("HOME", "SHELL", "ZDOTDIR"), old):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 
 if __name__ == "__main__":

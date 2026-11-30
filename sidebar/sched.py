@@ -488,6 +488,8 @@ def claude_cmd():
             words = [os.path.expanduser(w) for w in shlex.split(c)]
         except ValueError:
             words = []
+        if words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = ["env"] + words           # VAR=value first: run through env
         if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
             return words
         return None                       # yours cannot be run: say so, do not go around it
