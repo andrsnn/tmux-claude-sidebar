@@ -359,9 +359,11 @@ set -g @claude_sidebar_command 'op run --env-file ~/.config/claude.env -- claude
 
 It can be a program or script (ending with `exec claude "$@"`), a command
 that starts with `VAR=value` words (`GH_TOKEN='op://...' op run -- claude`),
-or the name of a function or alias in your shell (`agent`): that one is run
-through your shell (`zsh -ic 'agent "$@"' agent`), which loads your shell's
-config each time, so a script starts faster.
+or the name of a function or alias in your shell (`agent`, or `claude` if
+your `claude` is a function that fetches credentials first): as in your
+terminal, a function or alias wins over a program of the same name, and is
+run through your shell (`zsh -ic 'claude "$@"' claude`), which loads your
+shell's config each time, so a script starts faster.
 
 It is used as is, with Claude's arguments after it. If it cannot be run, the
 inbox says so rather than starting plain `claude`, and a wrapper's own error

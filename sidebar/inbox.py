@@ -1078,13 +1078,14 @@ def set_claude_command(text):
         text = "env " + text
     prog = next((w for w in words[1:] if not is_assignment(w)), "") if words[0] == "env" else words[0]
     found = lambda w: bool(w) and bool(shutil.which(os.path.expanduser(w)) or os.path.isfile(os.path.expanduser(w)))
-    if not found(prog):
-        sh = shell_knows(prog) if words[0] != "env" else ""
-        if not sh:
-            return ("Not saved: cannot find %s (a program, or a function or alias of your shell)." %
-                    (prog or "a command")), ""
-        # A shell function or alias: run it through your shell, with Claude's arguments after it.
+    # As in your terminal, a function or alias of your shell beats a program of
+    # the same name ("claude" may be your function that fetches credentials).
+    sh = shell_knows(prog) if words[0] != "env" and "/" not in prog else ""
+    if sh:
         text = " ".join(shlex.quote(w) for w in [sh, "-ic", text + ' "$@"', prog])
+    elif not found(prog):
+        return ("Not saved: cannot find %s (a program, or a function or alias of your shell)." %
+                (prog or "a command")), ""
     os.makedirs(os.path.dirname(CMD_FILE), exist_ok=True)
     with open(CMD_FILE, "w") as f:
         f.write(text + "\n")
@@ -2236,7 +2237,9 @@ def ui(stdscr, args):
                     mode = "place" if pending else "table"
                 elif mode == "command":
                     err, saved = set_claude_command(text)
-                    msg = err or ("Claude Code starts with: %s" % saved if saved
+                    msg = err or (("Claude Code starts with your shell's %s: %s" % (text.split()[0], saved))
+                                  if saved and " -ic " in saved else
+                                  ("Claude Code starts with: %s" % saved) if saved
                                   else "Claude Code starts as plain claude.")
                     mode, text = "table", ""
                 elif mode == "filter":

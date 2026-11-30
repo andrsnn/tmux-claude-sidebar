@@ -638,6 +638,37 @@ class Inbox(unittest.TestCase):
         self.m.auto()
         self.assertEqual(calls, [])
 
+    def test_your_shell_function_beats_the_program(self):
+        """Like "claude" being your function that fetches credentials, then
+        runs the real claude: typing its name uses the function."""
+        import shutil as sh_, subprocess as sp_, shlex as shl_
+        bin_ = os.path.join(self.home, "bin3")
+        os.makedirs(bin_)
+        real = os.path.join(bin_, "fakeclaude")
+        with open(real, "w") as f:
+            f.write('#!/bin/sh\necho "real:${TOKEN:-none}:$*"\n')
+        os.chmod(real, 0o755)
+        shell = sh_.which("zsh") or sh_.which("bash")
+        rc = ".zshrc" if shell.endswith("zsh") else ".bashrc"
+        with open(os.path.join(self.home, rc), "w") as f:
+            f.write('export PATH="%s:$PATH"\nfakeclaude () {\n  TOKEN=fetched command fakeclaude "$@"\n}\n' % bin_)
+        old = {k: os.environ.get(k) for k in ("HOME", "SHELL", "ZDOTDIR", "PATH")}
+        os.environ.update(HOME=self.home, SHELL=shell, ZDOTDIR=self.home, PATH=bin_ + os.pathsep + old["PATH"])
+        try:
+            err, saved = self.m.set_claude_command("fakeclaude")
+            self.assertEqual(err, "")
+            self.assertTrue(saved.startswith(shell + " -ic"), "the function, not the program: " + saved)
+            out = sp_.run(shl_.split(saved) + ["-p", "hi"], stdout=-1, stderr=-3).stdout.decode()
+            self.assertIn("real:fetched:-p hi", out)
+            err, saved = self.m.set_claude_command(real)
+            self.assertEqual(saved, real, "a path is the program itself")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
