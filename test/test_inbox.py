@@ -489,6 +489,37 @@ class Inbox(unittest.TestCase):
                          [("$ gh search prs", True), ("Slack: post message (#eng)", False)])
         self.assertIn("denied", steps[1]["note"])
 
+    def test_odd_stream_events_do_not_break_a_refresh(self):
+        """Events of any shape (text where an object was expected, strings,
+        lists) are skipped; the refresh still lands."""
+        bin_ = os.path.join(self.home, "bin2")
+        os.makedirs(bin_)
+        result = {"items": [{"id": "https://t.example.com/1", "source": "task", "title": "A task",
+                             "priority": "P2", "section": "Doing", "links": "https://example.com/pr/1"}],
+                  "sources": [{"source": "task", "ok": True}, "pr"],
+                  "my_sections": [{"name": "Doing"}, "Later"]}
+        lines = ['"just a string"', '[1, 2]', '42',
+                 json.dumps({"type": "system", "subtype": "api_retry", "message": "retrying in 2s"}),
+                 json.dumps({"type": "user", "message": "plain text"}),
+                 json.dumps({"type": "assistant", "message": {"content": "text, not a list"}}),
+                 json.dumps({"type": "rate_limit_event", "rate_limit_info": "x"}),
+                 "not json at all",
+                 json.dumps({"type": "result", "structured_output": result, "permission_denials": "none"})]
+        fake = os.path.join(bin_, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\n" % "\n".join(lines))
+        os.chmod(fake, 0o755)
+        self.m.save("servers", {"at": time.time(), "names": []})
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = bin_ + os.pathsep + old_path
+        try:
+            err = self.m.run_refresh()
+        finally:
+            os.environ["PATH"] = old_path
+        self.assertEqual(err, "")
+        self.assertEqual(self.m.sections_in(self.m.load("order", [])), ["Doing", "Later"])
+        self.assertIn("https://t.example.com/1", self.ids(self.m.current()[0]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

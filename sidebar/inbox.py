@@ -744,6 +744,7 @@ def set_sections(names, items):
     """Your to-do list gets the sections of your task list, in its order.
     What was in a section that is gone moves to the one above; what was in
     no section goes to its task's section, or where new to-dos go."""
+    names = [x.get("name", "") if isinstance(x, dict) else x for x in names]
     names = [n for n in dict.fromkeys(" ".join(str(x).split())[:80] for x in names) if n]
     if not names:
         return
@@ -999,8 +1000,11 @@ def run_claude(args, key, timeout, servers=()):
                 ev = json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
                 continue
+            if not isinstance(ev, dict):            # only events are objects; skip anything else
+                continue
             kind = ev.get("type")
-            content = (ev.get("message") or {}).get("content") or []
+            msg_ = ev.get("message")
+            content = msg_.get("content") if isinstance(msg_, dict) else None
             if kind == "assistant":
                 for c in content if isinstance(content, list) else []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
@@ -1023,7 +1027,8 @@ def run_claude(args, key, timeout, servers=()):
                 data = ev.get("structured_output")
                 if not isinstance(data, dict):
                     data = extract_json(str(ev.get("result", "")))
-                for d in ev.get("permission_denials") or []:
+                denied = ev.get("permission_denials")
+                for d in denied if isinstance(denied, list) else []:
                     if isinstance(d, dict):
                         steps.append({"t": int(time.time() - t0), "ok": False, "note": "not allowed",
                                       "what": describe_step(d.get("tool_name", ""), d.get("tool_input"), servers)})
@@ -1088,8 +1093,17 @@ def job(key, fn, background):
     signal.signal(signal.SIGTERM, lambda *a: (_finish(key, ""), os._exit(0)))   # stopped on purpose
     try:
         err = fn()
-    except Exception as e:                 # keep the state file honest
-        err = "%s: %s" % (type(e).__name__, e)
+    except Exception as e:                 # keep the state file honest, and say where
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)
+        where = ("%s line %d" % (tb[-1].name, tb[-1].lineno)) if tb else ""
+        log = F["synclog" if key == "syncstat" else "log"]
+        try:
+            with open(log, "a") as f:
+                f.write("\n" + traceback.format_exc())
+        except OSError:
+            pass
+        err = "%s: %s (in %s; details in %s)" % (type(e).__name__, e, where, log.replace(HOME, "~"))
     _finish(key, err)
     if background:
         os._exit(0)
