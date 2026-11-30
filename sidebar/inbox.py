@@ -961,6 +961,12 @@ def claude_cmd():
     that fetches credentials first: "op run --env-file ~/.config/claude.env
     -- claude"), else claude from PATH. A list of words, or None."""
     c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    if not c:                             # set in the inbox (C), outside tmux too
+        try:
+            with open(os.path.join(os.path.expanduser("~"), ".tmux", "claude-sidebar-command")) as f:
+                c = f.read().strip()
+        except OSError:
+            c = ""
     if c:
         try:
             words = [os.path.expanduser(w) for w in shlex.split(c)]
@@ -971,6 +977,43 @@ def claude_cmd():
         return None                       # yours cannot be run: say so, do not go around it
     exe = shutil.which("claude")
     return [exe] if exe else None
+
+
+CMD_FILE = os.path.join(HOME, ".tmux", "claude-sidebar-command")
+
+
+def set_claude_command(text):
+    """Save how to start Claude Code ("" = plain claude). Returns an error or ""."""
+    text = " ".join(text.split())
+    if text:
+        try:
+            words = [os.path.expanduser(w) for w in shlex.split(text)]
+        except ValueError as e:
+            return "Not saved: %s." % e
+        if not words or not (shutil.which(words[0]) or os.path.isfile(words[0])):
+            return "Not saved: cannot find %s." % (words[0] if words else "a command")
+        os.makedirs(os.path.dirname(CMD_FILE), exist_ok=True)
+        with open(CMD_FILE, "w") as f:
+            f.write(text + "\n")
+        tmux("set-option", "-g", "@claude_sidebar_command", text)
+    else:
+        try:
+            os.remove(CMD_FILE)
+        except OSError:
+            pass
+        tmux("set-option", "-gu", "@claude_sidebar_command")
+    return ""
+
+
+def claude_command_text():
+    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    if not c:
+        try:
+            with open(CMD_FILE) as f:
+                c = f.read().strip()
+        except OSError:
+            c = ""
+    return c
 
 
 def no_claude():
@@ -1861,6 +1904,9 @@ def ui(stdscr, args):
                 y += 1
             put(min(y, h - 5), 2, "A login or approval prompt from another app (1Password, Keychain, a browser) "
                                   "comes from the step running at that moment.", dim)
+            cc = claude_command_text()
+            put(min(y, h - 5) + 1, 2, "Claude Code starts with: %s   (C changes it: a wrapper that fetches "
+                                      "credentials first, say)" % (cc or "claude"), dim)
         elif mode == "sync":
             title = "Sync to %s" % tname
             put(3, 1, title, pal["cyan"] | bold)
@@ -2019,8 +2065,9 @@ def ui(stdscr, args):
             put(cy, 1, clip(msg, w - 4), pal["accent"])
         elif last:
             put(cy, 1, clip("↳ " + last, w - 4), dim)
-        if mode in ("chat", "filter"):
-            label = "Tell it or ask › " if mode == "chat" else "Filter › "
+        if mode in ("chat", "filter", "command"):
+            label = {"chat": "Tell it or ask › ", "filter": "Filter › ",
+                     "command": "Start Claude with (empty: claude) › "}[mode]
             put(h - 2, 1, label, pal["accent"] | bold)
             put(h - 2, 1 + len(label), text)
             try:
@@ -2033,10 +2080,10 @@ def ui(stdscr, args):
                 curses.curs_set(0)
             except curses.error:
                 pass
-            put(h - 2, 1, "t tell it or ask (rules, your own to-dos)   n rules   / filter   r refresh   v steps   %sEsc close"
+            put(h - 2, 1, "t tell it or ask   n rules   / filter   r refresh   v steps   C claude command   %sEsc close"
                 % ("S sync to %s   " % tname if tname else ""), dim)
         if mode == "steps":
-            keys = "Esc back   r stop the refresh"
+            keys = "Esc back   r stop the refresh   C how Claude Code is started"
         elif mode == "sync":
             keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
         elif view == "To do":
@@ -2054,11 +2101,16 @@ def ui(stdscr, args):
             continue                                    # the 1 s tick
         except KeyboardInterrupt:
             return
-        if mode in ("chat", "filter"):
+        if mode in ("chat", "filter", "command"):
             if k in ("\x1b", "\x03", "\x07"):
                 mode, text = "table", ""
             elif k in ("\n", "\r", curses.KEY_ENTER):
-                if mode == "filter":
+                if mode == "command":
+                    err = set_claude_command(text)
+                    msg = err or ("Claude Code starts with: %s" % text.strip() if text.strip()
+                                  else "Claude Code starts as plain claude.")
+                    mode, text = "table", ""
+                elif mode == "filter":
                     query, mode, text, sel, top = text.strip(), "table", "", 0, 0
                 elif text.strip():
                     said, text, mode = text.strip(), "", "table"
@@ -2077,6 +2129,8 @@ def ui(stdscr, args):
         if mode == "steps":
             if k in ("\x1b", "q", "v"):
                 mode = "table"
+            elif k == "C":
+                mode, text = "command", claude_command_text()
             elif k == "r":
                 if running:
                     cancel()
@@ -2146,6 +2200,8 @@ def ui(stdscr, args):
             mode, rule_sel = "rules", 0
         elif k == "v":
             mode = "steps"
+        elif k == "C":
+            mode, text = "command", claude_command_text()
         elif k == "S":
             if tname:
                 mode, plan_sel, skipped = "sync", 0, set()

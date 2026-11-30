@@ -1589,6 +1589,34 @@ def inbox_checks(c, W):
               all(os.stat(os.path.join(box, f)).st_mode & 0o777 == 0o600
                   for f in ("items.json", "prefs.json", "notes.json", "order.json", "manual.json")))
 
+        # C: how Claude Code is started, set in the inbox; kept for the next tmux start.
+        cmd_file = os.path.join(HOME, ".tmux", "claude-sidebar-command")
+        wrapper = os.path.join(stub, "claude")
+        c.buf = b""
+        c.prefix("I")
+        wait(lambda: b"Inbox" in c.buf, 4)
+        c.send("C")
+        wait(lambda: b"Start Claude with" in c.buf, 3)
+        c.send("\x15")
+        c.send(wrapper + " --example")
+        c.send("\r")
+        check("inbox: C sets how Claude Code is started (tmux option and a file)",
+              wait(lambda: tmux("show", "-gqv", "@claude_sidebar_command") == wrapper + " --example", 3)
+              and open(cmd_file).read().strip() == wrapper + " --example",
+              tmux("show", "-gqv", "@claude_sidebar_command"))
+        tmux("set", "-gu", "@claude_sidebar_command")
+        tmux("run-shell", os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh") + " command load")
+        check("inbox: ...and it is loaded again when tmux starts",
+              tmux("show", "-gqv", "@claude_sidebar_command") == wrapper + " --example")
+        c.send("C")
+        wait(lambda: b"Start Claude with" in c.buf, 3)
+        c.send("\x15")
+        c.send("\r")
+        check("inbox: an empty one goes back to plain claude",
+              wait(lambda: tmux("show", "-gqv", "@claude_sidebar_command") == "" and not os.path.exists(cmd_file), 3))
+        c.send("\x1b")
+        time.sleep(0.4)
+
         # Your task tracker: its sections in your to-do list, and a sync you look at first.
         json.dump({"auto_refresh_minutes": 0}, open(os.path.join(box, "settings.json"), "w"))
         T1, T2 = "https://example.com/asana/1", "https://example.com/asana/2"

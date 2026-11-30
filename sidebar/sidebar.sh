@@ -27,6 +27,7 @@
 #   sidebar.sh jump <n> <client>      go to the n-th window in the list
 #   sidebar.sh inbox <client>         open the inbox popup (inbox.py)
 #   sidebar.sh kill-windows <id>...    close these windows (Close all below)
+#   sidebar.sh command load|show|set [CMD]  how to start Claude Code (empty: claude)
 #   sidebar.sh stale ask|close <client>  close the stale windows of the
 #                                     client's session (ask confirms first)
 #   sidebar.sh stale days N|load      how many days without a status change
@@ -47,6 +48,8 @@ DIGITS_FILE="$DIR/digit-keys.conf"
 JUDGE_FILE="$HOME/.tmux/claude-sidebar-judge"
 # And after how many days a window with no status change counts as stale.
 STALE_FILE="$HOME/.tmux/claude-sidebar-stale-days"
+# How to start Claude Code, if not plain `claude` (set in the inbox: C).
+CMD_FILE="$HOME/.tmux/claude-sidebar-command"
 # tmux's own right-click binding, used outside the sidebar.
 RC_FILE="$DIR/right-click.conf"
 DEFAULT_WIDTH=40
@@ -539,6 +542,25 @@ close_below() {
   return 0
 }
 
+claude_command() {
+  what="$1"; [ $# -gt 0 ] && shift
+  case "$what" in
+    load)
+      c=$(cat "$CMD_FILE" 2>/dev/null)
+      [ -n "$c" ] && tmux set-option -g @claude_sidebar_command "$c" ;;
+    show) tmux show-option -gqv @claude_sidebar_command ;;
+    set)
+      if [ -n "$*" ]; then
+        mkdir -p "$(dirname "$CMD_FILE")" && printf '%s\n' "$*" > "$CMD_FILE"
+        tmux set-option -g @claude_sidebar_command "$*"
+      else
+        rm -f "$CMD_FILE"
+        tmux set-option -gu @claude_sidebar_command
+      fi ;;
+  esac
+  return 0
+}
+
 kill_windows() {
   for w in "$@"; do
     case "$w" in @[0-9]*) tmux kill-window -t "$w" 2>/dev/null ;; esac
@@ -594,6 +616,7 @@ case "$cmd" in
   jump) jump "$@" ;;
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows" >&2; exit 2 ;;
+  command) claude_command "$@" ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows|command" >&2; exit 2 ;;
 esac
 exit 0

@@ -335,11 +335,17 @@ config files (stow and similar) are edited in place and stay symlinks.
 The sidebar starts Claude Code for inbox refreshes, syncs and chat, inbox
 and scheduled-task windows, and the AI follow-up check. If yours needs a
 wrapper, for example one that fetches credentials (so `gh` and your MCP
-servers work from the background too), put it in `~/.tmux.conf`:
+servers work from the background too), press `C` in the inbox and type it,
+e.g. `~/bin/claude-wrap` or `op run --env-file ~/.config/claude.env --
+claude` (empty goes back to plain `claude`). It is kept for the next tmux
+start; `v` in the inbox shows the one in use. Or set it in `~/.tmux.conf`:
 
 ```
 set -g @claude_sidebar_command 'op run --env-file ~/.config/claude.env -- claude'
 ```
+
+The wrapper must be a program (a script), not a shell alias, and end by
+running claude with the arguments it was given (`exec claude "$@"`).
 
 It is used as is, with Claude's arguments after it. If it cannot be run, the
 inbox says so rather than starting plain `claude`, and a wrapper's own error

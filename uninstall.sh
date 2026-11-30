@@ -42,6 +42,7 @@ if tmux list-sessions >/dev/null 2>&1; then
     tmux source-file "$HOME/.tmux/sidebar/digit-keys.conf" 2>/dev/null || true
   fi
   tmux set-option -gu @claude_sidebar_keys 2>/dev/null || true
+  tmux set-option -gu @claude_sidebar_command 2>/dev/null || true
   # Right-click: the binding that was there before install.
   if [ -f "$HOME/.tmux/sidebar/right-click.conf" ]; then
     tmux source-file "$HOME/.tmux/sidebar/right-click.conf" 2>/dev/null || true
@@ -68,7 +69,7 @@ fi
 rm -rf "$HOME/.tmux/sidebar"
 rm -f "$HOME/.tmux/claude-sidebar-width" "$HOME/.tmux/claude-sidebar-sort" \
       "$HOME/.tmux/claude-sidebar-judge" "$HOME/.tmux/claude-sidebar-keys" \
-      "$HOME/.tmux/claude-sidebar-stale-days" \
+      "$HOME/.tmux/claude-sidebar-stale-days" "$HOME/.tmux/claude-sidebar-command" \
       "$HOME"/.tmux/claude-sidebar-sched-*
 # The inbox's copy of your items goes; what you told it is kept.
 rm -f "$HOME/.tmux/claude-sidebar-inbox/items.json" "$HOME/.tmux/claude-sidebar-inbox/summary.txt" \

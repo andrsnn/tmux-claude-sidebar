@@ -541,6 +541,19 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.sections_in(self.m.load("order", [])), ["Doing", "Later"])
         self.assertIn("https://t.example.com/1", self.ids(self.m.current()[1]), "a task comes in as New")
 
+    def test_set_the_claude_command(self):
+        """C in the inbox: saved to a file (and the tmux option), checked first."""
+        self.assertIn("cannot find", self.m.set_claude_command("no-such-wrapper --x"))
+        self.assertFalse(os.path.exists(self.m.CMD_FILE), "a command that cannot run is not saved")
+        wrap = os.path.join(self.home, "wrap")
+        with open(wrap, "w") as f:
+            f.write("#!/bin/sh\nexec true\n")
+        os.chmod(wrap, 0o755)
+        self.assertEqual(self.m.set_claude_command(wrap + "  --flag"), "")
+        self.assertEqual(open(self.m.CMD_FILE).read().strip(), wrap + " --flag")
+        self.assertEqual(self.m.set_claude_command(""), "")
+        self.assertFalse(os.path.exists(self.m.CMD_FILE), "empty: back to plain claude")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
