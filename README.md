@@ -123,11 +123,13 @@ From the top:
     review that reaches you only through a team (code owners) comes in as a
     low-priority "team review".
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
-    (`r` again stops it). It can also refresh by itself: tell it "refresh
+    (`r` again stops it). A refresh asks each source once, all at the same
+    time, keeps the 40 that matter most, and runs at low effort; most of
+    its time is Claude writing the list, about a second per item. It can also refresh by itself: tell it "refresh
     every 30 minutes" (off by default).
   - **See what it is doing**: while a refresh or sync runs, the top line
     shows the step it is on ("Slack: search messages (to:me)", "$ gh search
-    prs ..."), and `v` lists every tool call of the last refresh and sync,
+    prs ...", "writing the list: 12 items so far"), and `v` lists every tool call of the last refresh and sync,
     with what was refused and why. A login or approval prompt from another
     app (1Password, Keychain, a browser) comes from the step running then.
   - **Your task tracker, both ways** (Asana by default; Jira or anything

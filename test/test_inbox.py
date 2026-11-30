@@ -176,7 +176,7 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.tool_prefix("my-server.v2"), "my-server_v2")
         args = self.m.permission_args(["claude.ai Gmail", "github"])
         self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
-        self.assertEqual(args[args.index("--tools") + 1], "Bash")
+        self.assertEqual(args[args.index("--tools") + 1], "Bash", "no Read: it could open any file")
         allow = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
         deny = args[args.index("--disallowedTools") + 1:]
         self.assertIn("mcp__claude_ai_Gmail__*search*", allow)
@@ -184,6 +184,7 @@ class Inbox(unittest.TestCase):
         for w in ("post", "send", "create", "update", "delete", "comment", "react", "draft", "forward", "trash"):
             self.assertIn("mcp__*__*%s*" % w, deny)
         self.assertFalse(set(self.m.READ_WORDS) & set(self.m.WRITE_WORDS))
+        self.assertFalse([a for a in allow if a.startswith("Read")])
         for a in allow:
             if a.startswith("Bash("):
                 self.assertRegex(a, r"^Bash\(gh (search|pr (list|view|status|checks)|auth status)\b")

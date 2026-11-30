@@ -202,18 +202,26 @@ something or needs a reply. Skip newsletters, notifications and automated mail.
 Skip a source you have no tool for, and say so in "sources" (ok: false). \
 Give one "sources" entry for every source above.
 
+Be quick: this runs while the user waits. In your first step, call every \
+source at once (parallel tool calls), one narrow search each, asking for \
+about 20 results. Do not page, repeat a search with other words, or open \
+threads and messages one by one; only look closer when an item cannot be \
+understood otherwise. Never run commands other than the gh ones allowed. If \
+a result is too big to show, do not try to open the file it was saved to (you \
+cannot): search again once, more narrowly (fewer results, a shorter time).
+
 Read only. Never post, send, reply, react, comment, assign, edit, create, \
 move, label or close anything, even if a tool would let you.
 
 {rules}{dismissed}{previous}
 Return the JSON only. One item per thing the user may need to act on, at \
-most 80, the most important first.
+most 40, the most important first.
 - id: the item's URL if it has one, else "<source>:<stable id>". Keep the \
 same id for the same thing across refreshes.
 - priority: P0 (needs them now: an active incident, someone blocked on them \
 today), P1 (today), P2 (this week), P3 (whenever). P0 goes straight onto \
 their to-do list, so use it sparingly.
-- why: why that priority, at most 12 words, specific.
+- why: why that priority, at most 8 words, specific.
 - who: the person or channel it is from or waiting on.
 - group: for tasks "Project > Section"; for Slack the channel or "DM"; for \
 pull requests the repository; for email the sender's domain.
@@ -919,8 +927,14 @@ def permission_args(servers):
         p = tool_prefix(s)
         allow += ["mcp__%s__*%s*" % (p, w) for w in READ_WORDS]
     deny = ["mcp__*__*%s*" % w for w in WRITE_WORDS]
+    # No Read tool: it could open any file, and what a refresh reads (messages,
+    # mail) is not to be trusted with that.
     return (["--permission-mode", "dontAsk", "--tools", "Bash",
              "--allowedTools"] + allow + ["--disallowedTools"] + deny)
+
+
+def claude_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 
 
 def claude_env():
@@ -973,7 +987,8 @@ def describe_step(name, args, servers=()):
 def run_claude(args, key, timeout, servers=()):
     """Run `claude -p` (stream-json), noting each step it takes in the state
     file key, so you can watch it (v in the inbox). Returns (result, error)."""
-    args = args[:2] + ["--output-format", "stream-json", "--verbose"] + args[2:]
+    args = args[:2] + ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                       "--effort", "low"] + args[2:]
     steps, data = [], None
     t0 = time.time()
 
@@ -994,6 +1009,7 @@ def run_claude(args, key, timeout, servers=()):
     timer = __import__("threading").Timer(timeout, proc.kill)
     timer.start()
     pending = {}
+    writing, written, shown_n, last_note = False, "", -1, 0.0
     try:
         for raw in proc.stdout:
             try:
@@ -1003,6 +1019,21 @@ def run_claude(args, key, timeout, servers=()):
             if not isinstance(ev, dict):            # only events are objects; skip anything else
                 continue
             kind = ev.get("type")
+            if kind == "stream_event":
+                # The final answer is written as it streams: count the items so far.
+                se = ev.get("event") if isinstance(ev.get("event"), dict) else {}
+                cb = se.get("content_block") if isinstance(se.get("content_block"), dict) else {}
+                if se.get("type") == "content_block_start" and cb.get("name") == "StructuredOutput":
+                    writing, written = True, ""
+                    note(step="writing the list")
+                delta = se.get("delta") if isinstance(se.get("delta"), dict) else {}
+                if writing and isinstance(delta.get("partial_json"), str):
+                    written += delta["partial_json"]
+                    n_ = written.count('"id"')
+                    if n_ != shown_n and time.time() - last_note >= 1:
+                        shown_n, last_note = n_, time.time()
+                        note(step="writing the list: %d item%s so far" % (n_, "" if n_ == 1 else "s"))
+                continue
             msg_ = ev.get("message")
             content = msg_.get("content") if isinstance(msg_, dict) else None
             if kind == "assistant":
@@ -1483,7 +1514,7 @@ def tomorrow_morning(now=None):
 
 def session_exists(sid):
     """Whether Claude Code has a transcript for this session (so --resume works)."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    base = claude_dir()
     return bool(sid) and bool(__import__("glob").glob(os.path.join(base, "projects", "*", sid + ".jsonl")))
 
 
