@@ -120,10 +120,12 @@ From the top:
     project (a small Asana viewer). STATE starts with how it reaches you:
     "your review" or "team review" (code owners), "yours", "@you", "@team",
     "DM", "thread", "assigned". `Enter` opens the link, `w` opens a
-    Claude window on the item (pressed again it goes back to that window;
-    if you closed it, it resumes that Claude session where it left off),
-    `1`-`4` sets the priority, `s` snoozes until tomorrow, `/` filters, `u`
-    undoes.
+    Claude window on the item, read only at first: it starts in plan mode,
+    and its first prompt says not to send, post or change anything until
+    you say so (Shift+Tab leaves plan mode). Pressed again, `w` goes back
+    to that window; if you closed it, it resumes that Claude session where
+    it left off. `1`-`4` sets the priority, `s` snoozes until tomorrow, `/`
+    filters, `u` undoes.
   - **Tell it what is relevant**: press `t` and type, e.g. "PRs that only
     reach me through code owners aren't relevant, except the api repo",
     "anything from my manager is urgent", "add the Asana project Security",

@@ -1528,6 +1528,9 @@ def inbox_checks(c, W):
         args1 = open(os.path.join(stub, "work-args")).read().split("\n")
         check("inbox: ...with the item in its first prompt, and a session of its own",
               "Help me with this item from my inbox" in "\n".join(args1) and "--session-id" in args1)
+        check("inbox: ...read only: plan mode, and the prompt says so",
+              args1[args1.index("--permission-mode") + 1] == "plan" and "READ ONLY" in "\n".join(args1)
+              and "Do not send, post, reply" in "\n".join(args1), "\n".join(args1)[:300])
         sid = args1[args1.index("--session-id") + 1]
         win = (set(windows()) - before_w).pop()
         check("inbox: ...and you are taken there", wait(lambda: current_window() == win, 3))

@@ -1749,13 +1749,18 @@ def work_on(item, directory, client):
                         if str(item.get(f, "")).startswith("http"))
         prompt = ("Help me with this item from my inbox.\n%s\n%s%s%s%s\n"
                   "Start by looking at it (open the link with your tools) and tell me in a few "
-                  "bullets what is needed from me." % (
+                  "bullets what is needed from me.\n\n"
+                  "READ ONLY for now: only read and look. Do not send, post, reply, react, comment, "
+                  "edit, create, delete, move, merge, approve, assign or change anything, in any "
+                  "tool or system (email, Slack, GitHub, the tracker, files, git), until I tell you "
+                  "to." % (
                       item.get("title", ""), links,
                       ("Link: %s\n" % item["url"]) if item.get("url") else "",
                       ("From: %s\n" % item["who"]) if item.get("who") else "",
                       ("Why it matters: %s" % item["why"]) if item.get("why") else ""))
         sid = str(__import__("uuid").uuid4())
-        how, cmd = "started", "%s --session-id %s %s" % (exe, sid, shlex.quote(prompt))
+        # Plan mode: Claude Code itself keeps it to reading until you switch (Shift+Tab).
+        how, cmd = "started", "%s --session-id %s --permission-mode plan %s" % (exe, sid, shlex.quote(prompt))
     win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-c", d, cmd)
     if not win:
         return "could not start", ""
