@@ -195,12 +195,16 @@ are waiting on them:
 last message;
   - channels they posted in, where someone answered them or the discussion \
 they were in went on and seems to need them;
-  - messages they saved for later.
+  - their Slack to-dos, whatever their age: messages saved for later \
+("Later", including ones marked in progress, not completed ones), their \
+reminders that are due or overdue, and items assigned to them in Slack \
+Lists that are not done. kind "saved", "reminder" or "list item"; P1 if a \
+reminder or list item is due today or overdue.
   Skip what they already answered (they had the last word), what is \
 resolved, bots, and @here or @channel announcements that ask nothing of \
 them. One item per conversation: for a thread, the id is the permalink of \
 its first message. kind: "DM", "mention", "group mention", "thread", \
-"channel" or "saved"; title: the gist of what they need (who goes in "who").
+"channel", "saved", "reminder" or "list item"; title: the gist of what they need (who goes in "who").
 - email: unread or flagged mail from the last 3 days that asks the user \
 something or needs a reply. Skip newsletters, notifications and automated mail.
 {task_source}- incident: open incidents that involve the user (on call, assigned, paged).
@@ -622,7 +626,8 @@ def views(todo, new, tname="Asana"):
 
 KIND_TAGS = (("team review", "team review"), ("review requested", "your review"), ("my pr", "yours"),
              ("group mention", "@team"), ("mention", "@you"), ("dm", "DM"), ("thread", "thread"),
-             ("assigned to you", "assigned"), ("draft", "draft"), ("saved", "saved"))
+             ("assigned to you", "assigned"), ("draft", "draft"), ("saved", "saved"),
+             ("reminder", "reminder"), ("list item", "list"))
 
 
 def show_state(it):

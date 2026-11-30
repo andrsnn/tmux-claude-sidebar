@@ -169,6 +169,9 @@ class Inbox(unittest.TestCase):
         self.assertIn("- email:", p)
         self.assertIn("threads they started or replied in", p, "Slack: your threads and channels too")
         self.assertIn("channels they posted in", p)
+        self.assertIn("their Slack to-dos", p, "Slack: Later, reminders and Lists too")
+        self.assertIn("reminders that are due or overdue", p)
+        self.assertEqual(self.m.show_state({"kind": "reminder", "state": "due today"}), "reminder · due today")
         self.assertIn("Read only. Never post", p)
 
     def test_read_only_permissions(self):
