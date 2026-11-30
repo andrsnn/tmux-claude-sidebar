@@ -150,6 +150,12 @@ From the top:
     time, keeps the 40 that matter most, and runs at low effort; most of
     its time is Claude writing the list, about a second per item. It can also refresh by itself: tell it "refresh
     every 30 minutes" (off by default).
+  - **Options** (`O`): your task tracker; your list's sections, in order,
+    named exactly as in the tracker (set this way, a refresh never replaces
+    them; empty takes them from the tracker again); where new to-dos go;
+    how Claude windows you open start; and the AI follow-up check (off
+    unless you turn it on). In the sync preview, `←`/`→` changes the
+    section a change goes to before you press `Enter`.
   - **See what it is doing**: while a refresh or sync runs, the top line
     shows the step it is on ("Slack: search messages (to:me)", "$ gh search
     prs ...", "writing the list: 12 items so far"), and `v` lists every tool call of the last refresh and sync,

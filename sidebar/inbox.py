@@ -88,7 +88,8 @@ DEFAULT_SETTINGS = {"model": "sonnet", "chat_model": "haiku", "auto_refresh_minu
                     "tracker": "Asana",       # or "Jira", "Linear", ...; "none" turns it off
                     "tracker_list": "",       # your own task list, if not Asana's "My tasks"
                     "tracker_server": "",     # its MCP server, if the name does not say
-                    "new_section": ""}        # where new to-dos go (default: the first section)
+                    "new_section": "",        # where new to-dos go (default: the first section)
+                    "sections": []}           # your list's sections, if you set them (O): never guessed
 REFRESH_TIMEOUT = 600
 SYNC_TIMEOUT = 600
 # A sync may use any tool of the tracker's server except these.
@@ -279,7 +280,9 @@ docs), so the same thing is not listed twice.
 - task_url (everything else): if a task in {tracker} already covers this \
 exact thing (it links to it, or is clearly the same work), that task's URL.
 Also return "my_sections": the sections of the user's own task list \
-({tasklist}), in order, even empty ones.
+({tasklist}), in order, even empty ones, with their names exactly as the \
+tracker's tool gives them (e.g. its list-sections tool). Never guess a \
+section; if you could not read them, return an empty list.
 """
 
 SYNC_PROMPT = """You are updating the user's {tracker} for them, from their to-do list. \
@@ -794,7 +797,10 @@ def merge_refresh(new_items, sources, now=None, sections=None):
     known = {i.get("id"): i for i in old}
     save("items", {"refreshed_at": int(now), "items": items, "sources": sources})
     if tracker():
-        if "task" in ok and isinstance(sections, list):
+        mine = settings().get("sections") or []
+        if mine:
+            set_sections(mine, items)            # yours (O) beat what a refresh says
+        elif "task" in ok and isinstance(sections, list):
             set_sections(sections, items)
         fold(items)
         follow_tracker(new_items, known)
@@ -848,6 +854,62 @@ def set_sections(names, items):
         task = norm_source(it.get("source")) == "task" and it.get("section") in target
         target[it["section"] if task else dflt].append(k)
     save("order", unblock([(None, [])] + new_bl))
+
+
+def set_my_sections(text):
+    """Your list's sections, comma separated, in order ("" = take them from
+    the tracker again). Returns the names."""
+    names = [n for n in dict.fromkeys(" ".join(x.split()) for x in text.split(",")) if n]
+    cfg = load("settings", {})
+    cfg["sections"] = names
+    save("settings", cfg)
+    if names:
+        set_sections(names, all_items())
+    return names
+
+
+def set_setting(key, value):
+    cfg = load("settings", {})
+    cfg[key] = value
+    save("settings", cfg)
+
+
+OPTIONS = (("tracker", "Task tracker"), ("sections", "Your list's sections, in order"),
+           ("new_section", "New to-dos go to"), ("command", "Claude windows you open (w) start with"),
+           ("judge", "AI follow-up check after every turn"))
+
+
+def option_values(cfg, secs):
+    judge = tmux("show-option", "-gqv", "@claude_sidebar_judge") == "on"
+    return {"tracker": tracker(cfg) or "none",
+            "sections": ", ".join(secs) + ("   (set by you)" if cfg.get("sections") else
+                                           "   (from the tracker; Enter to set them yourself)" if secs else
+                                           "none yet (Enter to set them, e.g. Today, This week, Later)"),
+            "new_section": cfg.get("new_section") or "(the first section that is not new)",
+            "command": claude_command_text() or "claude",
+            "judge": "on" if judge else "off (Enter turns it on: it runs Claude after every finished turn)"}
+
+
+def save_option(key, text, secs):
+    """Save one option from the Options screen. Returns a message."""
+    text = text.strip()
+    if key == "tracker":
+        set_setting("tracker", text or "none")
+        return "Task tracker: %s." % (tracker() or "none")
+    if key == "sections":
+        names = set_my_sections(text)
+        return ("Your list's sections: %s." % ", ".join(names)) if names else \
+            "Sections come from the tracker again (next refresh)."
+    if key == "new_section":
+        if text and text.lower() not in [x.lower() for x in secs]:
+            return "Not saved: %s is not one of your sections (%s)." % (text, ", ".join(secs) or "none")
+        name = next((x for x in secs if x.lower() == text.lower()), "")
+        set_setting("new_section", name)
+        return "New to-dos go to %s." % (name or "the first section")
+    if key == "command":
+        err, saved = set_claude_command(text)
+        return err or ("Windows you open with w start with: %s." % (saved or "claude"))
+    return ""
 
 
 def same_link(a, b):
@@ -1924,6 +1986,7 @@ def ui(stdscr, args):
     skipped = set()            # (op, item) left out of this sync
     pending = ""               # a to-do you typed, waiting for where it goes
     internal = False           # ...and whether it stays out of the tracker
+    opt_sel, opt_key = 0, ""   # the Options screen (O)
     undo = []                  # (prefs, order) before each change
     first = True
     if undone:
@@ -2041,7 +2104,18 @@ def ui(stdscr, args):
             put(1, x + 1, "filter: " + query, pal["accent"])
         put(2, 1, "─" * (w - 3), dim)
 
-        if mode == "steps":
+        if mode in ("options", "optedit"):
+            put(3, 1, "Options", pal["cyan"] | bold)
+            put(3, 10, "j/k choose · Enter change · Esc back · kept on this computer only", dim)
+            vals = option_values(cfg, secs)
+            opt_sel = max(0, min(opt_sel, len(OPTIONS) - 1))
+            for n, (key_, name_) in enumerate(OPTIONS):
+                a = curses.A_REVERSE if n == opt_sel else 0
+                put(5 + 2 * n, 3, name_, a | bold)
+                put(6 + 2 * n, 5, clip(vals[key_], w - 8), dim if key_ != "sections" else 0)
+            put(6 + 2 * len(OPTIONS), 3, "Sections must be named exactly as in your tracker: a sync puts tasks "
+                                         "in them, and fails on a name it cannot find.", dim)
+        elif mode == "steps":
             put(3, 1, "What it did", pal["cyan"] | bold)
             put(3, 14, "every tool call of the last refresh and sync, live while they run · Esc back", dim)
             y = 5
@@ -2248,8 +2322,9 @@ def ui(stdscr, args):
             put(h - 2, 1, clip("Put \"%s\" in: %s   n New   ↵ %s   i internal (never in %s): %s   Esc cancel" % (
                 clip(pending, 30), opts, dflt, tname or "the tracker", "ON" if internal else "off"), w - 3),
                 pal["accent"] | bold)
-        elif mode in ("chat", "filter", "command", "add"):
+        elif mode in ("chat", "filter", "command", "add", "optedit"):
             label = {"chat": "Tell it or ask › ", "filter": "Filter › ", "add": "New to-do › ",
+                     "optedit": "%s › " % dict(OPTIONS).get(opt_key, ""),
                      "command": "Claude windows you open (w) start with (empty: claude) › "}[mode]
             put(h - 2, 1, label, pal["accent"] | bold)
             put(h - 2, 1 + len(label), text)
@@ -2263,12 +2338,14 @@ def ui(stdscr, args):
                 curses.curs_set(0)
             except curses.error:
                 pass
-            put(h - 2, 1, clip("+ add   t tell/ask   n rules   / filter   g themes   r refresh   v steps   C command   %sEsc close"
+            put(h - 2, 1, clip("+ add   t tell/ask   n rules   / filter   g themes   r refresh   v steps   O options   %sEsc close"
                 % ("S sync   " if tname else ""), w - 3), dim)
-        if mode == "steps":
+        if mode in ("options", "optedit"):
+            keys = "j/k choose   Enter change   Esc back"
+        elif mode == "steps":
             keys = "Esc back   r stop the refresh   C how Claude Code is started"
         elif mode == "sync":
-            keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
+            keys = "j/k choose  ←/→ section  space skip  n never sync this one  ↵ make the checked changes  Esc back"
         elif view == "To do":
             keys = "↵ open  L linked  w Claude on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  i internal  u undo"
         elif view == "New":
@@ -2306,11 +2383,31 @@ def ui(stdscr, args):
                     else "Added to New, off your list (a puts it on)."
                 mode, pending, internal = "table", "", False
             continue
-        if mode in ("chat", "filter", "command", "add"):
-            if k in ("\x1b", "\x03", "\x07"):
-                mode, text = "table", ""
+        if mode == "options":
+            if k in ("\x1b", "q", "O"):
+                mode = "table"
+            elif k in (curses.KEY_UP, "k"):
+                opt_sel -= 1
+            elif k in (curses.KEY_DOWN, "j"):
+                opt_sel += 1
             elif k in ("\n", "\r", curses.KEY_ENTER):
-                if mode == "add":
+                opt_key = OPTIONS[max(0, min(opt_sel, len(OPTIONS) - 1))][0]
+                if opt_key == "judge":
+                    subprocess.run([os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh"), "judge", "toggle"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    cur = {"tracker": tracker(cfg), "sections": ", ".join(secs),
+                           "new_section": cfg.get("new_section") or "", "command": claude_command_text()}
+                    mode, text = "optedit", cur.get(opt_key, "")
+            continue
+        if mode in ("chat", "filter", "command", "add", "optedit"):
+            if k in ("\x1b", "\x03", "\x07"):
+                mode, text = ("options" if mode == "optedit" else "table"), ""
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                if mode == "optedit":
+                    msg = save_option(opt_key, text, secs)
+                    mode, text = "options", ""
+                elif mode == "add":
                     pending, text = text.strip(), ""
                     mode = "place" if pending else "table"
                 elif mode == "command":
@@ -2356,6 +2453,15 @@ def ui(stdscr, args):
             elif k == " " and plan_now:
                 c = plan_now[max(0, min(plan_sel, len(plan_now) - 1))]
                 skipped ^= {(c["op"], c["item"])}
+            elif k in (curses.KEY_LEFT, curses.KEY_RIGHT, "h", "l") and plan_now and secs:
+                # Where it goes: the item moves to the next section of your list.
+                c = plan_now[max(0, min(plan_sel, len(plan_now) - 1))]
+                if c["op"] in ("create", "move"):
+                    cur_ = c.get("section") if c.get("section") in secs else secs[0]
+                    step_ = 1 if k in (curses.KEY_RIGHT, "l") else -1
+                    remember()
+                    place(c["item"], secs[(secs.index(cur_) + step_) % len(secs)])
+                    write_summary()
             elif k == "n" and plan_now:
                 c = plan_now[max(0, min(plan_sel, len(plan_now) - 1))]
                 remember()
@@ -2421,6 +2527,8 @@ def ui(stdscr, args):
             mode, text = "command", claude_command_text()
         elif k == "+":
             mode, text = "add", ""
+        elif k == "O":
+            mode, opt_sel = "options", 0
         elif k == "S":
             if tname:
                 mode, plan_sel, skipped = "sync", 0, set()

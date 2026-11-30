@@ -1677,6 +1677,19 @@ def inbox_checks(c, W):
               wait(lambda: passport() in order() and prefs().get(passport(), {}).get("no_sync"), 3), str(prefs()))
         plan2 = subprocess.run(["python3", "-I", py, "sync"], env=env, capture_output=True, text=True).stdout
         check("inbox: ...and a sync leaves it out", "Renew my passport" not in plan2 and "Write the runbook" in plan2, plan2)
+        c.send("O")
+        check("inbox: O shows the options", wait(lambda: b"Options" in c.buf and b"Your list's sections" in c.buf, 3),
+              c.buf[-300:])
+        c.send("j")
+        c.send("\r")
+        wait(lambda: b"Your list's sections, in order" in c.buf, 3)
+        c.send("\x15")
+        c.send("Doing, Waiting, Later")
+        c.send("\r")
+        check("inbox: ...and sets your list's sections", wait(lambda: M + "Waiting" in order(), 3)
+              and jl("settings.json", {}).get("sections") == ["Doing", "Waiting", "Later"], str(order()))
+        c.send("\x1b")
+        time.sleep(0.3)
         calls_before = open(log).read().count("CALL")
         c.send("S")
         check("inbox: S shows what a sync changes in Asana, before anything is done",

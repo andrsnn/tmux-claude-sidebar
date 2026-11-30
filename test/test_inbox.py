@@ -739,6 +739,26 @@ class Inbox(unittest.TestCase):
             finally:
                 os.environ["PATH"] = old_path
 
+    def test_your_own_sections(self):
+        """O: your list's sections, set by you, beat what a refresh reports."""
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Inbox", "slack:9"])          # a refresh got them wrong
+        names = self.m.set_my_sections("Today,  This week , Later")
+        self.assertEqual(names, ["Today", "This week", "Later"])
+        order = self.m.load("order", [])
+        self.assertEqual(self.m.sections_in(order), ["Today", "This week", "Later"])
+        self.assertNotEqual(self.m.section_of(order, "slack:9"), "Inbox")
+        self.m.merge_refresh([item("https://t.example.com/1", "task", "P2", "x", section="Inbox")],
+                             [{"source": "task", "ok": True}], sections=["Inbox", "Elsewhere"])
+        self.assertEqual(self.m.sections_in(self.m.load("order", [])), ["Today", "This week", "Later"],
+                         "a refresh does not replace yours")
+        secs = ["Today", "This week", "Later"]
+        self.assertIn("Not saved", self.m.save_option("new_section", "Someday", secs))
+        self.assertIn("This week", self.m.save_option("new_section", "this week", secs))
+        self.assertEqual(self.m.settings()["new_section"], "This week")
+        self.assertIn("from the tracker again", self.m.save_option("sections", "", secs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
