@@ -1034,14 +1034,22 @@ def claude_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 
 
+def plain_claude():
+    """The claude program itself, for every run nobody is watching (refresh,
+    sync, chat): never your own command, which may ask for Touch ID or
+    passwords with nobody there to answer."""
+    exe = shutil.which("claude")
+    return [exe] if exe else None
+
+
 def claude_cmd():
-    """How to start Claude Code: your @claude_sidebar_command (e.g. a wrapper
-    that fetches credentials first: "op run --env-file ~/.config/claude.env
-    -- claude"), else claude from PATH. A list of words, or None."""
+    """How Claude windows you open (w) start: your @claude_sidebar_command
+    (e.g. a function that fetches credentials first), else claude from
+    PATH. Only for windows you are in front of. A list of words, or None."""
     c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
     if not c:                             # set in the inbox (C), outside tmux too
         try:
-            with open(os.path.join(os.path.expanduser("~"), ".tmux", "claude-sidebar-command")) as f:
+            with open(CMD_FILE) as f:
                 c = f.read().strip()
         except OSError:
             c = ""
@@ -1126,8 +1134,7 @@ def claude_command_text():
 
 
 def no_claude():
-    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
-    return ("@claude_sidebar_command (%s) cannot be run" % c) if c else "claude is not on PATH"
+    return "claude is not on PATH"
 
 
 def claude_env():
@@ -1465,7 +1472,7 @@ def working_on(limit=12):
 def run_refresh():
     """One refresh, in this process. Returns an error message or ""."""
     undo_auto_tasks()
-    cmd = claude_cmd()
+    cmd = plain_claude()
     if not cmd:
         return no_claude()
     cfg = settings()
@@ -1583,7 +1590,7 @@ def sync_prompt(changes, now=None):
 
 def run_sync(changes, auto_=False):
     """One sync, in this process: make the changes, keep what happened."""
-    cmd = claude_cmd()
+    cmd = plain_claude()
     if not cmd:
         return no_claude()
     cfg = settings()
@@ -1659,7 +1666,7 @@ def sync_start(changes, background, auto_=False):
 
 def chat(message):
     """Send a message; apply what comes back. Returns the reply."""
-    cmd = claude_cmd()
+    cmd = plain_claude()
     if not cmd:
         return no_claude() + "."
     cfg = settings()
@@ -2062,8 +2069,8 @@ def ui(stdscr, args):
             put(min(y, h - 5), 2, "A login or approval prompt from another app (1Password, Keychain, a browser) "
                                   "comes from the step running at that moment.", dim)
             cc = claude_command_text()
-            put(min(y, h - 5) + 1, 2, "Claude Code starts with: %s   (C changes it: a wrapper that fetches "
-                                      "credentials first, say)" % (cc or "claude"), dim)
+            put(min(y, h - 5) + 1, 2, "Refreshes, syncs and chat always run plain claude (never a wrapper). "
+                                      "Windows you open with w start with: %s (C changes it)" % (cc or "claude"), dim)
         elif mode == "sync":
             title = "Sync to %s" % tname
             put(3, 1, title, pal["cyan"] | bold)
@@ -2238,7 +2245,7 @@ def ui(stdscr, args):
                 pal["accent"] | bold)
         elif mode in ("chat", "filter", "command", "add"):
             label = {"chat": "Tell it or ask › ", "filter": "Filter › ", "add": "New to-do › ",
-                     "command": "Start Claude with (empty: claude) › "}[mode]
+                     "command": "Claude windows you open (w) start with (empty: claude) › "}[mode]
             put(h - 2, 1, label, pal["accent"] | bold)
             put(h - 2, 1 + len(label), text)
             try:
@@ -2303,10 +2310,10 @@ def ui(stdscr, args):
                     mode = "place" if pending else "table"
                 elif mode == "command":
                     err, saved = set_claude_command(text)
-                    msg = err or (("Claude Code starts with your shell's %s: %s" % (text.split()[0], saved))
-                                  if saved and " -ic " in saved else
-                                  ("Claude Code starts with: %s" % saved) if saved
-                                  else "Claude Code starts as plain claude.")
+                    msg = err or (("Windows you open with w start with your shell's %s. Nothing that "
+                                   "runs by itself uses it." % text.split()[0]) if saved and " -ic " in saved else
+                                  ("Windows you open with w start with: %s" % saved) if saved
+                                  else "Windows you open with w start plain claude.")
                     mode, text = "table", ""
                 elif mode == "filter":
                     query, mode, text, sel, top = text.strip(), "table", "", 0, 0

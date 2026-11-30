@@ -700,6 +700,42 @@ class Inbox(unittest.TestCase):
         init["tools"] = []
         self.assertIn("status: pending", self.m.server_steps(init, watch=["claude.ai Asana"])[0]["note"])
 
+    def test_nothing_unattended_uses_your_command(self):
+        """Your start command (which may ask for Touch ID) is only for windows
+        you open: a refresh, sync or chat runs plain claude."""
+        bin_ = os.path.join(self.home, "bin4")
+        os.makedirs(bin_)
+        marker = os.path.join(self.home, "wrapper-ran")
+        wrap = os.path.join(bin_, "wrap")
+        with open(wrap, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexec claude \"$@\"\n" % marker)
+        with open(os.path.join(bin_, "claude"), "w") as f:
+            f.write("#!/bin/sh\necho '{\"type\":\"result\",\"structured_output\":{\"items\":[],\"sources\":[]}}'\n")
+        for x in ("wrap", "claude"):
+            os.chmod(os.path.join(bin_, x), 0o755)
+        os.makedirs(os.path.dirname(self.m.CMD_FILE), exist_ok=True)
+        with open(self.m.CMD_FILE, "w") as f:
+            f.write(wrap + "\n")
+        self.m.save("servers", {"at": time.time(), "names": []})
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = bin_ + os.pathsep + old_path
+        try:
+            self.assertEqual(self.m.claude_cmd(), [wrap], "your command is still kept, for w")
+            self.assertEqual(self.m.run_refresh(), "")
+            self.m.chat("hello")
+        finally:
+            os.environ["PATH"] = old_path
+        self.assertFalse(os.path.exists(marker), "a refresh or chat never runs your command")
+        for name in ("judge", "sched"):
+            spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, "..", "sidebar", name + ".py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            os.environ["PATH"] = bin_ + os.pathsep + old_path
+            try:
+                self.assertEqual(mod.claude_cmd(), [os.path.join(bin_, "claude")], name + " runs plain claude")
+            finally:
+                os.environ["PATH"] = old_path
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

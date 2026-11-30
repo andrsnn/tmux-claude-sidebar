@@ -474,25 +474,9 @@ def candidates(task, viewed):
 
 
 def claude_cmd():
-    """How to start Claude Code: @claude_sidebar_command (e.g. a wrapper that
-    fetches credentials first), else claude from PATH. A list, or None."""
-    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
-    if not c:                             # set in the inbox (C), outside tmux too
-        try:
-            with open(os.path.join(os.path.expanduser("~"), ".tmux", "claude-sidebar-command")) as f:
-                c = f.read().strip()
-        except OSError:
-            c = ""
-    if c:
-        try:
-            words = [os.path.expanduser(w) for w in shlex.split(c)]
-        except ValueError:
-            words = []
-        if words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            words = ["env"] + words           # VAR=value first: run through env
-        if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
-            return words
-        return None                       # yours cannot be run: say so, do not go around it
+    """The claude program itself. Everything here runs with nobody watching
+    (the follow-up check, scheduled runs), so never your own start command:
+    one that asks for Touch ID or a password would prompt over and over."""
     exe = shutil.which("claude")
     return [exe] if exe else None
 

@@ -19,7 +19,7 @@
 #   sidebar.sh reviewed <window>|all  mark as reviewed without visiting
 #   sidebar.sh save-right-click       keep tmux's own right-click elsewhere
 #   sidebar.sh wrapped <window>       mark a follow-up as wrapped up
-#   sidebar.sh judge on|off|toggle|load   the AI wrapped-up / follow-up check
+#   sidebar.sh judge on|off|toggle|load   the AI wrapped-up / follow-up check (off by default)
 #   sidebar.sh sched <client> [add|<task id>]  the scheduled tasks popup
 #   sidebar.sh keys position|index|toggle|load  what prefix 1-9 jump to: the
 #                                     window number (tmux's own) or the row
@@ -403,13 +403,14 @@ stale() {
 judge() {
   m="$1"
   if [ "$m" = toggle ]; then
-    if [ "$(tmux show-option -gqv @claude_sidebar_judge)" = off ]; then m=on; else m=off; fi
+    if [ "$(tmux show-option -gqv @claude_sidebar_judge)" = on ]; then m=off; else m=on; fi
   fi
+  # Off unless you turn it on: it runs Claude after every finished turn.
   case "$m" in
-    on) tmux set-option -gu @claude_sidebar_judge ;;
-    off) tmux set-option -g @claude_sidebar_judge off ;;
+    on) tmux set-option -g @claude_sidebar_judge on ;;
+    off) tmux set-option -gu @claude_sidebar_judge ;;
     load)
-      [ "$(cat "$JUDGE_FILE" 2>/dev/null)" = off ] && tmux set-option -g @claude_sidebar_judge off
+      [ "$(cat "$JUDGE_FILE" 2>/dev/null)" = on ] && tmux set-option -g @claude_sidebar_judge on
       return 0 ;;
     *) return 0 ;;
   esac

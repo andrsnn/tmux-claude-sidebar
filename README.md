@@ -4,7 +4,7 @@ A window list on the left of every tmux window, for running several Claude Code
 sessions side by side (one tmux window per git worktree). Each row shows what
 that session is doing, so you can see which one is waiting for you: the ones
 that need you are at the top, a finished turn stays yellow until you have
-looked at it, and an AI check tells you whether the work is wrapped up or you
+looked at it, and an optional AI check tells you whether the work is wrapped up or you
 should come back to it. Scheduled tasks run a prompt or skill for you on a
 cadence ("wrap up the day at 5:30", "are my PRs rebased?").
 
@@ -56,8 +56,10 @@ From the top:
   the window marks it read. "Looking" means it is the current window and the
   terminal has focus, so a turn that ends while you are in another app also
   waits for you.
-- **Wrapped up, or come back to it?** When a turn ends, a short background
-  call to Claude (`claude -p --model haiku`, with your existing login) reads
+- **Wrapped up, or come back to it?** Off by default, since nothing in the
+  sidebar runs Claude unless you ask: turn it on from the right-click menu
+  or with `~/.tmux/sidebar/sidebar.sh judge on`. Then, when a turn ends, a
+  short call to Claude (`claude -p --model haiku`, with your existing login) reads
   your last prompt and Claude's final message and decides. Only a turn that
   cannot go on without you counts: Claude needs an answer or decision, hit a
   blocker or error, or left part of the request undone. An optional offer at
@@ -65,8 +67,8 @@ From the top:
   such a turn it shows `↩ to do` until you send another prompt or right-click
   it and choose "Mark as wrapped up" ("Mark all to-dos done" clears them
   all). It costs one small Haiku request per
-  finished turn; turn it off from the right-click menu, or with
-  `~/.tmux/sidebar/sidebar.sh judge off`. That call runs with hooks, tools,
+  finished turn; turn it off the same way (`judge off`). That call runs the
+  plain `claude` program, never your own start command, with hooks, tools,
   MCP servers and session saving switched off.
 - **Sorted by what needs you**: `needs you`, then `unread`, then `to do`,
   then `working`, then the rest by when they last changed, then
@@ -286,7 +288,7 @@ From the top:
 
 Right-click on a window row:
 
-![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn off the AI follow-up check.](docs/menu.png)
+![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn on the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
 `Ctrl-b I`, `Ctrl-b F` and `Ctrl-b T`.
@@ -350,29 +352,26 @@ config files (stow and similar) are edited in place and stay symlinks.
 
 ### How Claude Code is started
 
-The sidebar starts Claude Code for inbox refreshes, syncs and chat, inbox
-and scheduled-task windows, and the AI follow-up check. If yours needs a
-wrapper, for example one that fetches credentials (so `gh` and your MCP
-servers work from the background too), press `C` in the inbox and type it,
-e.g. `~/bin/claude-wrap` or `op run --env-file ~/.config/claude.env --
-claude` (empty goes back to plain `claude`). It is kept for the next tmux
-start; `v` in the inbox shows the one in use. Or set it in `~/.tmux.conf`:
+Nothing in the sidebar starts Claude unless you ask: an inbox refresh,
+sync or chat when you press its key, a scheduled task you set up, the AI
+follow-up check if you turn it on. All of those run with nobody watching
+the terminal, so they start the plain `claude` program. It never goes through a shell function or
+wrapper of yours, because one that asks for Touch ID or a password would
+then prompt over and over with nobody there.
+
+Claude windows you open from the inbox (`w`) can start your own way, e.g.
+your `claude` shell function that fetches credentials first: press `C` in
+the inbox and type it (empty goes back to plain `claude`). It is kept for
+the next tmux start, or set it in `~/.tmux.conf`:
 
 ```
-set -g @claude_sidebar_command 'op run --env-file ~/.config/claude.env -- claude'
+set -g @claude_sidebar_command 'claude'
 ```
 
-It can be a program or script (ending with `exec claude "$@"`), a command
-that starts with `VAR=value` words (`GH_TOKEN='op://...' op run -- claude`),
-or the name of a function or alias in your shell (`agent`, or `claude` if
-your `claude` is a function that fetches credentials first): as in your
-terminal, a function or alias wins over a program of the same name, and is
-run through your shell (`zsh -ic 'claude "$@"' claude`), which loads your
-shell's config each time, so a script starts faster.
-
-It is used as is, with Claude's arguments after it. If it cannot be run, the
-inbox says so rather than starting plain `claude`, and a wrapper's own error
-("could not connect to the 1Password app") is what the inbox shows.
+It can be a program or script, a command that starts with `VAR=value`
+words, or the name of a function or alias in your shell (as in your
+terminal, a function or alias wins over a program of the same name; it is
+run through your shell, `zsh -ic 'claude "$@"' claude`).
 
 ### Mouse mode
 

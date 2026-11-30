@@ -118,9 +118,13 @@ EOF
     if [ "$ev" = failed ]; then
       tmux set -w -t "$p" @claude_verdict followup \; set -w -t "$p" @claude_note "stopped with an error"
     else
-      # Wrapped up, or come back to it? Decided in the background (a few
-      # seconds) so Claude Code is not held up.
-      printf '%s' "$input" | nohup python3 -I "$DIR/judge.py" "$p" "$turn" >/dev/null 2>&1 &
+      # Wrapped up, or come back to it? Only if you turned the AI check on
+      # (off by default: nothing runs Claude unless you asked for it), or for
+      # a run of a scheduled task you set up (it reports how the run went).
+      if [ "$(tmux show-option -gqv @claude_sidebar_judge)" = on ] ||
+         [ -n "$(tmux display -p -t "$p" '#{@claude_sched}')" ]; then
+        printf '%s' "$input" | nohup python3 -I "$DIR/judge.py" "$p" "$turn" >/dev/null 2>&1 &
+      fi
     fi ;;
   end)
     tmux set -uw -t "$p" @claude_state \; set -uw -t "$p" @claude_pid \; \

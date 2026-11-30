@@ -787,8 +787,11 @@ def search_checks(c, W):
 
 
 def judge_checks(c, W):
-    """After a turn: wrapped up, or come back to it (judge.py)."""
+    """After a turn: wrapped up, or come back to it (judge.py, only when turned on)."""
     clear_states()
+    check("judge: off by default (nothing runs Claude unless you turn it on)",
+          tmux("show", "-gqv", "@claude_sidebar_judge") == "")
+    tmux("set", "-g", "@claude_sidebar_judge", "on")
     stub_dir = tempfile.mkdtemp(prefix="tcs-stub-")
     log = os.path.join(stub_dir, "calls")
     with open(os.path.join(stub_dir, "claude"), "w") as f:
@@ -886,7 +889,7 @@ def judge_checks(c, W):
           fmt(t, "#{@claude_verdict}|#{@claude_state}|#{@claude_note}|#{@claude_turn}|#{@claude_prompt}"))
 
     # Turned off: no call, no verdict (a trailing "?" alone is not a to-do).
-    tmux("set", "-g", "@claude_sidebar_judge", "off")
+    tmux("set", "-gu", "@claude_sidebar_judge")
     try:
         os.remove(log)
         turn("Which database should I use, Postgres or SQLite?")
@@ -1599,7 +1602,7 @@ def inbox_checks(c, W):
         c.prefix("I")
         wait(lambda: b"Inbox" in c.buf, 4)
         c.send("C")
-        wait(lambda: b"Start Claude with" in c.buf, 3)
+        wait(lambda: b"start with (empty" in c.buf, 3)
         c.send("\x15")
         c.send(wrapper + " --example")
         c.send("\r")
@@ -1612,7 +1615,7 @@ def inbox_checks(c, W):
         check("inbox: ...and it is loaded again when tmux starts",
               tmux("show", "-gqv", "@claude_sidebar_command") == wrapper + " --example")
         c.send("C")
-        wait(lambda: b"Start Claude with" in c.buf, 3)
+        wait(lambda: b"start with (empty" in c.buf, 3)
         c.send("\x15")
         c.send("\r")
         check("inbox: an empty one goes back to plain claude",
