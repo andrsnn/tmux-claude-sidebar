@@ -173,6 +173,11 @@ CHAT_SCHEMA = {
 REFRESH_PROMPT = """You are refreshing the user's work inbox: everything that needs their \
 attention now, gathered from their tools. It is {now}.
 
+What the user really works on lives in Slack threads and pull requests: \
+rank by what is actually happening there (reviews waiting on them, their \
+own PRs that need something, threads where someone waits for them). A task \
+tracker is often out of date: use it as a source, not as the truth.
+{working}
 Look, with the tools you have, at:
 - pr: pull requests. Reviews requested from the user directly (GitHub \
 `user-review-requested:@me`); the user's own open pull requests (CI failing, \
@@ -199,6 +204,9 @@ its first message. kind: "DM", "mention", "group mention", "thread", \
 - email: unread or flagged mail from the last 3 days that asks the user \
 something or needs a reply. Skip newsletters, notifications and automated mail.
 {task_source}- incident: open incidents that involve the user (on call, assigned, paged).
+If they have a work search tool (Glean or similar), use it once to find \
+what is waiting on them that the sources above miss, and for context; list \
+what it finds under the source it comes from.
 Skip a source you have no tool for, and say so in "sources" (ok: false). \
 Give one "sources" entry for every source above.
 
@@ -235,12 +243,16 @@ pull requests the repository; for email the sender's domain.
 - url: a link to open it, if there is one.
 {task_fields}"""
 
-TASK_SOURCE = """- task: every task in {tracker} assigned to the user that is not done, \
-each as its own item, with due date, project and section, even when it is \
-about something else in the list (a pull request, a message): list that \
-too, with the task's URL as its task_url. kind "assigned to you" if someone \
-else assigned it in the last 7 days (who: who assigned it), else "task".
-"""
+TASK_SOURCE = """- task: tasks in {tracker} assigned to the user that are not done, but \
+only those that matter now: overdue or due within 7 days, assigned to them \
+in the last 7 days, about something else in the list (a pull request, a \
+thread: list that too, with the task's URL as its task_url), or listed \
+below as on their to-do list. Leave the rest of the backlog out. Each as \
+its own item, with due date, project and section. kind "assigned to you" \
+if someone else assigned it in the last 7 days (who: who assigned it), else \
+"task". Priority P3 unless it is overdue, due within 2 days, or someone is \
+waiting on it.
+{keep}"""
 
 TASK_FIELDS = """- section (tasks only): the section of the user's own task list \
 ({tasklist}) the task is in.
@@ -830,32 +842,39 @@ def fold(items):
 
 def follow_tracker(new_items, known):
     """A task moved to another section in the tracker moves here too (the
-    tracker changed it last). A task you have already sorted there (in a
-    section other than its pile of new things) is on your to-do list already,
-    in that section: no need to triage it again here."""
+    tracker changed it last). Tasks are not put on your to-do list by
+    themselves: the tracker is often behind what you really work on."""
     order = load("order", [])
     secs = sections_in(order)
     if not secs:
         return
-    prefs, adds = load("prefs", {}), []
     for it in new_items:
         k, sec = it["id"], it.get("section")
         if norm_source(it.get("source")) != "task" or sec not in secs:
             continue
         before = known.get(k, {}).get("section")
         if k not in order:
-            p = prefs.get(k, {})
-            if (not is_triage(sec) and before != sec and p.get("status") not in ("done", "dismissed")
-                    and not p.get("folded_into")):
-                adds.append(it)
             continue
         here = section_of(order, k)
         if here != sec and (before is None or before != sec):
             order.remove(k)
             order.insert(order.index(MARK + sec) + 1, k)
     save("order", order)
-    for it in sorted(adds, key=lambda i: PRIORITIES.index(i.get("priority") if i.get("priority") in PRIORITIES else "P2")):
-        accept(it["id"], section=it["section"])       # by priority, within its section
+
+
+def undo_auto_tasks():
+    """Once: take off your to-do list the tasks that 0.9 to 0.11 put there by
+    themselves (tasks you have not touched: no pin, priority or session)."""
+    cfg = load("settings", {})
+    if cfg.get("auto_tasks_undone"):
+        return 0
+    items = {i.get("id"): i for i in load("items", {}).get("items", [])}
+    prefs, order = load("prefs", {}), load("order", [])
+    drop = [k for k in order if norm_source(items.get(k, {}).get("source")) == "task" and not prefs.get(k)]
+    save("order", [k for k in order if k not in drop])
+    cfg["auto_tasks_undone"] = True
+    save("settings", cfg)
+    return len(drop)
 
 
 def section_of(order, k):
@@ -904,13 +923,13 @@ def parse_mcp_list(text):
     return names
 
 
-def mcp_servers(exe):
+def mcp_servers(cmd):
     """Your MCP servers (cached for 6 hours: `claude mcp list` checks each)."""
     cached = load("servers", {})
     if time.time() - cached.get("at", 0) < 6 * 3600:
         return cached.get("names", [])
     try:
-        r = subprocess.run([exe, "mcp", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        r = subprocess.run(cmd + ["mcp", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, timeout=90, cwd=HOME, env=claude_env())
         names = parse_mcp_list(r.stdout.decode("utf-8", "replace"))
     except (OSError, subprocess.TimeoutExpired):
@@ -935,6 +954,28 @@ def permission_args(servers):
 
 def claude_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+
+
+def claude_cmd():
+    """How to start Claude Code: your @claude_sidebar_command (e.g. a wrapper
+    that fetches credentials first: "op run --env-file ~/.config/claude.env
+    -- claude"), else claude from PATH. A list of words, or None."""
+    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    if c:
+        try:
+            words = [os.path.expanduser(w) for w in shlex.split(c)]
+        except ValueError:
+            words = []
+        if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
+            return words
+        return None                       # yours cannot be run: say so, do not go around it
+    exe = shutil.which("claude")
+    return [exe] if exe else None
+
+
+def no_claude():
+    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    return ("@claude_sidebar_command (%s) cannot be run" % c) if c else "claude is not on PATH"
 
 
 def claude_env():
@@ -987,8 +1028,9 @@ def describe_step(name, args, servers=()):
 def run_claude(args, key, timeout, servers=()):
     """Run `claude -p` (stream-json), noting each step it takes in the state
     file key, so you can watch it (v in the inbox). Returns (result, error)."""
-    args = args[:2] + ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                       "--effort", "low"] + args[2:]
+    at = args.index("-p") + 1 if "-p" in args else len(args)
+    args = args[:at] + ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                        "--effort", "low"] + args[at:]
     steps, data = [], None
     t0 = time.time()
 
@@ -1052,7 +1094,7 @@ def run_claude(args, key, timeout, servers=()):
                             txt = c.get("content")
                             if isinstance(txt, list):
                                 txt = " ".join(str(x.get("text", "")) for x in txt if isinstance(x, dict))
-                            steps[n]["note"] = " ".join(str(txt).split())[:120]
+                            steps[n]["note"] = " ".join(str(txt).split())[:400]
                         note()
             elif kind == "result":
                 data = ev.get("structured_output")
@@ -1072,6 +1114,14 @@ def run_claude(args, key, timeout, servers=()):
     note(step="")
     if time.time() - t0 >= timeout - 1:
         return None, "it took over %d minutes" % (timeout // 60)
+    if data is None and proc.returncode:
+        last = ""
+        try:
+            with open(F["synclog" if key == "syncstat" else "log"]) as f:
+                last = next((ln.strip() for ln in reversed(f.read().splitlines()) if ln.strip()), "")
+        except OSError:
+            pass
+        return None, "Claude Code stopped (exit %d)%s" % (proc.returncode, (": " + last[:200]) if last else "")
     return data, ""
 
 
@@ -1208,20 +1258,40 @@ def refresh_prompt(now=None):
     when = datetime.fromtimestamp(now or time.time()).strftime("%A %Y-%m-%d %H:%M")
     cfg = settings()
     t = tracker(cfg)
+    order = load("order", [])
+    keep_ids = [i.get("id") for i in items if norm_source(i.get("source")) == "task" and i.get("id") in order]
+    keep = ("  On their to-do list (always list these): %s\n" % ", ".join(keep_ids[:40])) if keep_ids else ""
+    w = working_on()
+    working = ("\nWhat they are working on right now, in their Claude Code windows (rank "
+               "what is about the same things higher):\n" + "".join("- %s\n" % x for x in w)) if w else ""
     return REFRESH_PROMPT.format(
-        now=when, rules=r, dismissed=d, previous=p,
-        task_source=TASK_SOURCE.format(tracker=t) if t else "",
+        now=when, rules=r, dismissed=d, previous=p, working=working,
+        task_source=TASK_SOURCE.format(tracker=t, keep=keep) if t else "",
         task_fields=TASK_FIELDS.format(tracker=t, tasklist=tasklist(cfg)) if t else "")
+
+
+def working_on(limit=12):
+    """Your Claude Code windows, newest first: "name: last prompt"."""
+    out = tmux("list-windows", "-a", "-F", "#{@claude_updated}\t#{window_name}\t#{@claude_prompt}")
+    rows = []
+    for ln in out.splitlines():
+        parts = ln.split("\t")
+        if len(parts) == 3 and parts[2].strip():
+            rows.append((int(parts[0]) if parts[0].isdigit() else 0,
+                         "%s: %s" % (parts[1][:40], " ".join(parts[2].split())[:160])))
+    rows.sort(reverse=True)
+    return [r for _, r in rows[:limit]]
 
 
 def run_refresh():
     """One refresh, in this process. Returns an error message or ""."""
-    exe = shutil.which("claude")
-    if not exe:
-        return "claude is not on PATH"
+    undo_auto_tasks()
+    cmd = claude_cmd()
+    if not cmd:
+        return no_claude()
     cfg = settings()
-    servers = mcp_servers(exe)
-    args = [exe, "-p", "--model", cfg["model"], "--no-session-persistence",
+    servers = mcp_servers(cmd)
+    args = cmd + ["-p", "--model", cfg["model"], "--no-session-persistence",
             "--settings", '{"disableAllHooks": true}',
             "--json-schema", json.dumps(ITEMS_SCHEMA)]
     args += permission_args(servers)
@@ -1333,15 +1403,15 @@ def sync_prompt(changes, now=None):
 
 def run_sync(changes, auto_=False):
     """One sync, in this process: make the changes, keep what happened."""
-    exe = shutil.which("claude")
-    if not exe:
-        return "claude is not on PATH"
+    cmd = claude_cmd()
+    if not cmd:
+        return no_claude()
     cfg = settings()
-    server = tracker_server(mcp_servers(exe), cfg)
+    server = tracker_server(mcp_servers(cmd), cfg)
     if not server:
         return "no MCP server for %s (set tracker_server in %s)" % (tracker(cfg), F["settings"])
-    args = [exe, "-p", "--model", cfg["model"], "--no-session-persistence",
-            "--settings", '{"disableAllHooks": true}', "--json-schema", json.dumps(SYNC_SCHEMA)]
+    args = cmd + ["-p", "--model", cfg["model"], "--no-session-persistence",
+                  "--settings", '{"disableAllHooks": true}', "--json-schema", json.dumps(SYNC_SCHEMA)]
     args += sync_permission_args(server) + ["--", sync_prompt(changes)]
     data, err = run_claude(args, "syncstat", SYNC_TIMEOUT, [server])
     if err:
@@ -1409,9 +1479,9 @@ def sync_start(changes, background, auto_=False):
 
 def chat(message):
     """Send a message; apply what comes back. Returns the reply."""
-    exe = shutil.which("claude")
-    if not exe:
-        return "Claude Code (claude) is not on PATH."
+    cmd = claude_cmd()
+    if not cmd:
+        return no_claude() + "."
     cfg = settings()
     todo, new, _, _, order = current()
     row = lambda i: "%s | %s | %s | %s | %s | %s | %s | %s" % (
@@ -1429,7 +1499,7 @@ def chat(message):
         new="\n".join(row(i) for i in new[:100]) or "(empty)")
     try:
         r = subprocess.run(
-            [exe, "-p", "--model", cfg["chat_model"], "--no-session-persistence", "--tools", "",
+            cmd + ["-p", "--model", cfg["chat_model"], "--no-session-persistence", "--tools", "",
              "--strict-mcp-config", "--disable-slash-commands",
              "--settings", '{"disableAllHooks": true}', "--system-prompt", system,
              "--json-schema", json.dumps(CHAT_SCHEMA), "--", message],
@@ -1540,12 +1610,12 @@ def work_on(item, directory, client):
             set_pref(k, claude_session=os.path.basename(tr)[:-len(".jsonl")])
         goto(win)
         return "went to", win
-    exe = shutil.which("claude") or "claude"
+    exe = " ".join(shlex.quote(w) for w in (claude_cmd() or ["claude"]))
     sid = p.get("claude_session", "")
     d = p.get("claude_dir") if p.get("claude_dir") and os.path.isdir(p["claude_dir"]) else (
         directory if directory and os.path.isdir(directory) else HOME)
     if session_exists(sid):
-        how, cmd = "resumed", "%s --resume %s" % (shlex.quote(exe), shlex.quote(sid))
+        how, cmd = "resumed", "%s --resume %s" % (exe, shlex.quote(sid))
     else:
         links = "".join("%s: %s\n" % (n, item[f]) for n, f in (("Task", "task_url"), ("Also", "also_url"))
                         if str(item.get(f, "")).startswith("http"))
@@ -1557,7 +1627,7 @@ def work_on(item, directory, client):
                       ("From: %s\n" % item["who"]) if item.get("who") else "",
                       ("Why it matters: %s" % item["why"]) if item.get("why") else ""))
         sid = str(__import__("uuid").uuid4())
-        how, cmd = "started", "%s --session-id %s %s" % (shlex.quote(exe), sid, shlex.quote(prompt))
+        how, cmd = "started", "%s --session-id %s %s" % (exe, sid, shlex.quote(prompt))
     win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-c", d, cmd)
     if not win:
         return "could not start", ""
@@ -1634,6 +1704,7 @@ def ui(stdscr, args):
         curses.init_pair(n, fg, -1)
         pal[k] = curses.color_pair(n)
     dim, bold = curses.A_DIM, curses.A_BOLD
+    undone = undo_auto_tasks()             # once: tasks an older version put on your list
     stdscr.timeout(1000)       # redraw each second: a background refresh lands live
     sel = top = 0
     view = None                # label of the current view
@@ -1647,6 +1718,9 @@ def ui(stdscr, args):
     skipped = set()            # (op, item) left out of this sync
     undo = []                  # (prefs, order) before each change
     first = True
+    if undone:
+        msg = ("Took %d %s task%s off your to-do list that an older version had put there by itself "
+               "(they are in New; a puts one back)." % (undone, tracker() or "tracker", "" if undone == 1 else "s"))
 
     def remember():
         undo.append((load("prefs", {}), load("order", [])))
@@ -1779,10 +1853,10 @@ def ui(stdscr, args):
                 for stp in steps[-room:]:
                     mark = "…" if stp.get("ok") is None and live else ("✓" if stp.get("ok") else "✗")
                     a = pal["P0"] if stp.get("ok") is False else (pal["accent"] if mark == "…" else 0)
-                    put(y, 4, "%4ss  %s %s" % (stp.get("t", ""), mark, stp.get("what", "")), a)
-                    if stp.get("note"):
-                        put(y, 8 + cwidth_s("%4ss  %s %s" % (stp.get("t", ""), mark, stp.get("what", ""))),
-                            clip(stp["note"], w // 2), pal["P0"])
+                    put(y, 4, clip("%4ss  %s %s" % (stp.get("t", ""), mark, stp.get("what", "")), w - 6), a)
+                    if stp.get("note"):                  # why it failed, on its own line
+                        y += 1
+                        put(y, 13, clip(stp["note"], w - 15), pal["P0"])
                     y += 1
                 y += 1
             put(min(y, h - 5), 2, "A login or approval prompt from another app (1Password, Keychain, a browser) "

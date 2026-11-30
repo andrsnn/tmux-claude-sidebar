@@ -473,20 +473,32 @@ def candidates(task, viewed):
     return out
 
 
-def claude_exe():
-    return shutil.which("claude")
+def claude_cmd():
+    """How to start Claude Code: @claude_sidebar_command (e.g. a wrapper that
+    fetches credentials first), else claude from PATH. A list, or None."""
+    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    if c:
+        try:
+            words = [os.path.expanduser(w) for w in shlex.split(c)]
+        except ValueError:
+            words = []
+        if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
+            return words
+        return None                       # yours cannot be run: say so, do not go around it
+    exe = shutil.which("claude")
+    return [exe] if exe else None
 
 
 def ask_haiku(system, msg, timeout=60):
-    exe = claude_exe()
-    if not exe:
+    cmd = claude_cmd()
+    if not cmd:
         return ""
     env = dict(os.environ)
     for k in ("TMUX_PANE", "TMUX"):
         env.pop(k, None)
     try:
         r = subprocess.run(
-            [exe, "-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
+            cmd + ["-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
              "--strict-mcp-config", "--disable-slash-commands",
              "--settings", '{"disableAllHooks": true}', "--system-prompt", system, msg],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -575,8 +587,7 @@ def new_window(task):
     sess = target_session()
     if not sess:
         raise RuntimeError("no tmux session")
-    exe = claude_exe() or "claude"
-    cmd = [exe]
+    cmd = list(claude_cmd() or ["claude"])
     if task.get("model"):
         cmd += ["--model", task["model"]]
     if task.get("permission"):

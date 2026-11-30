@@ -122,6 +122,10 @@ From the top:
     them. `n` shows the rules, by source; `x` there drops one. By default a
     review that reaches you only through a team (code owners) comes in as a
     low-priority "team review".
+  - **It knows what you are working on**: a refresh also sees your Claude
+    Code windows (their names and last prompts) and ranks what is about the
+    same things higher; with a work search tool connected (Glean or
+    similar), it uses it to find what the other sources miss.
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
     (`r` again stops it). A refresh asks each source once, all at the same
     time, keeps the 40 that matter most, and runs at low effort; most of
@@ -135,11 +139,14 @@ From the top:
   - **Your task tracker, both ways** (Asana by default; Jira or anything
     with an MCP connector; or none):
     - **In**: your *To do* list takes the sections of your own task list
-      ("My tasks": e.g. Doing, Up next, Later), and the tasks you already
-      sorted there are on it, in their sections. What someone just assigned
-      you ("Recently assigned") comes in as *New*, to triage; moving it to
-      a section in the tracker triages it here too. `J`/`K` move items
-      across sections, and a task moved in the tracker moves here.
+      ("My tasks": e.g. Doing, Up next, Later); `J`/`K` move items across
+      them, and a task on your list that you move in the tracker moves here
+      too. A tracker is usually behind what you really work on (Slack and
+      pull requests), so it is a source, not the truth: only tasks that
+      matter now come in (due within a week, just assigned to you, about a
+      PR or thread in the list, or already on your list), as *New*, never
+      straight onto your list, and at low priority unless one is due or
+      someone waits on it. The rest of the backlog stays out.
     - **One row per thing**: a PR or thread a task links to is shown as
       that task, with the urgency, state and person of what it is about
       (`L` opens the PR or thread; it also stays in its own tab, so your
@@ -322,6 +329,21 @@ Running `./install.sh` again is safe; it replaces what it installed before.
 If `settings.json` is not valid JSON, or `~/.tmux.conf` has a start marker
 without an end marker, install stops without changing either file. Symlinked
 config files (stow and similar) are edited in place and stay symlinks.
+
+### How Claude Code is started
+
+The sidebar starts Claude Code for inbox refreshes, syncs and chat, inbox
+and scheduled-task windows, and the AI follow-up check. If yours needs a
+wrapper, for example one that fetches credentials (so `gh` and your MCP
+servers work from the background too), put it in `~/.tmux.conf`:
+
+```
+set -g @claude_sidebar_command 'op run --env-file ~/.config/claude.env -- claude'
+```
+
+It is used as is, with Claude's arguments after it. If it cannot be run, the
+inbox says so rather than starting plain `claude`, and a wrapper's own error
+("could not connect to the 1Password app") is what the inbox shows.
 
 ### Mouse mode
 

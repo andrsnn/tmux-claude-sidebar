@@ -421,28 +421,48 @@ class Inbox(unittest.TestCase):
         self.assertEqual((pr["list"], pr["task_id"]), ("linked", "https://t.example.com/1"),
                          "still in the PRs tab, marked as part of the task")
 
-    def test_tasks_you_already_sorted_skip_triage(self):
+    def test_tasks_wait_for_you(self):
+        """A tracker is often behind: its tasks come in as New, never straight
+        onto your to-do list; one you took moves with the tracker."""
         M = self.m.MARK
         new_items = [item("https://t.example.com/1", "task", "P2", "In Doing", section="Doing"),
-                     item("https://t.example.com/2", "task", "P0", "Also in Doing", section="Doing"),
                      item("https://t.example.com/3", "task", "P2", "Just assigned", section="Recently assigned")]
         self.m.merge_refresh(new_items, [{"source": "task", "ok": True}],
                              sections=["Recently assigned", "Doing", "Later"])
         todo, new = self.m.current()[:2]
-        self.assertEqual(self.ids(todo), ["https://t.example.com/2", "https://t.example.com/1"],
-                         "sorted in the tracker: on your list, by priority")
-        self.assertEqual([i["id"] for i in new if i["source"] == "task"], ["https://t.example.com/3"],
-                         "the tracker's pile of new things: triage")
-        # Moving it out of "Recently assigned" in the tracker is triaging it.
-        moved = [dict(i, section="Later") if i["id"].endswith("/3") else i for i in new_items]
+        self.assertEqual(self.ids(todo), [])
+        self.assertEqual(sorted(i["id"] for i in new if i["source"] == "task"),
+                         ["https://t.example.com/1", "https://t.example.com/3"])
+        self.m.accept("https://t.example.com/1")
+        moved = [dict(i, section="Later") if i["id"].endswith("/1") else i for i in new_items]
         self.m.merge_refresh(moved, [{"source": "task", "ok": True}],
                              sections=["Recently assigned", "Doing", "Later"])
-        self.assertEqual(self.m.section_of(self.m.load("order", []), "https://t.example.com/3"), "Later")
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "https://t.example.com/1"), "Later")
+        self.assertIn("On their to-do list (always list these): https://t.example.com/1",
+                      self.m.refresh_prompt(), "a task you took stays in every refresh")
         self.assertEqual(self.m.default_section(["Recently assigned", "Doing"]), "Doing")
         self.m.accept("slack:1", urgent=True)
-        self.assertEqual(self.m.load("order", [])[:2], [M + "Recently assigned", M + "Doing"])
         self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:1"), "Doing",
                          "urgent: top of the first working section")
+
+    def test_undo_tasks_put_on_the_list_by_themselves(self):
+        M = self.m.MARK
+        self.m.save("items", {"items": [item("https://t.example.com/1", "task", "P2", "untouched"),
+                                        item("https://t.example.com/2", "task", "P2", "pinned"),
+                                        item("pr:1", "pr", "P2", "a PR")], "sources": []})
+        self.m.save("order", [M + "Doing", "https://t.example.com/1", "https://t.example.com/2", "pr:1"])
+        self.m.set_pref("https://t.example.com/2", pinned=True)
+        self.assertEqual(self.m.undo_auto_tasks(), 1)
+        self.assertEqual(self.m.load("order", []), [M + "Doing", "https://t.example.com/2", "pr:1"])
+        self.m.save("order", [M + "Doing", "https://t.example.com/1"])
+        self.assertEqual(self.m.undo_auto_tasks(), 0, "only once")
+
+    def test_refresh_knows_what_you_work_on(self):
+        p = self.m.refresh_prompt()
+        self.assertIn("Slack threads and pull requests", p)
+        self.assertIn("often out of date", p)
+        self.assertIn("Leave the rest of the backlog out", p)
+        self.assertIn("Glean", p)
 
     def test_moving_a_linked_row_moves_its_task(self):
         self.tracker_setup()
@@ -519,7 +539,7 @@ class Inbox(unittest.TestCase):
             os.environ["PATH"] = old_path
         self.assertEqual(err, "")
         self.assertEqual(self.m.sections_in(self.m.load("order", [])), ["Doing", "Later"])
-        self.assertIn("https://t.example.com/1", self.ids(self.m.current()[0]))
+        self.assertIn("https://t.example.com/1", self.ids(self.m.current()[1]), "a task comes in as New")
 
 
 if __name__ == "__main__":

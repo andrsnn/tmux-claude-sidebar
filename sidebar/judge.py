@@ -16,6 +16,7 @@ followed by a new prompt are dropped. Always exits 0, silently.
 import json
 import os
 import re
+import shlex
 import shutil
 import time
 import subprocess
@@ -133,9 +134,25 @@ def last_reply_from_transcript(path):
     return text
 
 
-def ask_claude(prompt, reply):
+def claude_cmd():
+    """How to start Claude Code: @claude_sidebar_command (e.g. a wrapper that
+    fetches credentials first), else claude from PATH. A list, or None."""
+    c = tmux("show-option", "-gqv", "@claude_sidebar_command").strip()
+    if c:
+        try:
+            words = [os.path.expanduser(w) for w in shlex.split(c)]
+        except ValueError:
+            words = []
+        if words and (shutil.which(words[0]) or os.path.isfile(words[0])):
+            return words
+        return None                       # yours cannot be run: say so, do not go around it
     exe = shutil.which("claude")
-    if not exe:
+    return [exe] if exe else None
+
+
+def ask_claude(prompt, reply):
+    cmd = claude_cmd()
+    if not cmd:
         return None
     if len(reply) > MAX_CHARS:
         # The end matters most: that is where questions and next steps are.
@@ -148,7 +165,7 @@ def ask_claude(prompt, reply):
         env.pop(k, None)
     try:
         r = subprocess.run(
-            [exe, "-p", "--model", "haiku", "--no-session-persistence",
+            cmd + ["-p", "--model", "haiku", "--no-session-persistence",
              "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
              "--settings", '{"disableAllHooks": true}',
              "--system-prompt", SYSTEM, msg],
