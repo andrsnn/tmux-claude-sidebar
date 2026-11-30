@@ -1648,6 +1648,16 @@ def inbox_checks(c, W):
         c.prefix("I")
         check("inbox: To do shows the sections", wait(lambda: b"Doing" in c.buf and b"Later" in c.buf, 4),
               c.buf[-400:])
+        c.send("+")
+        wait(lambda: b"New to-do" in c.buf, 3)
+        c.send("Write the runbook")
+        c.send("\r")
+        check("inbox: + asks where the new to-do goes (a section, or New)",
+              wait(lambda: b"n New (off your list)" in c.buf, 3), c.buf[-300:])
+        c.send("2")
+        runbook = lambda: next((i["id"] for i in jl("manual.json", []) if i["title"] == "Write the runbook"), None)
+        check("inbox: ...and 2 puts it in the second section (Later)",
+              wait(lambda: runbook() and order().index(runbook()) > order().index(M + "Later"), 3), str(order()))
         calls_before = open(log).read().count("CALL")
         c.send("S")
         check("inbox: S shows what a sync changes in Asana, before anything is done",

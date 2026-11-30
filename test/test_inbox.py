@@ -375,7 +375,8 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:9"), "Later")
         self.assertTrue(self.m.load("prefs", {})["https://example.com/pr/1"]["no_sync"])
         cfg = self.m.settings()
-        self.assertEqual((self.m.tracker(cfg), cfg["sync"], cfg["new_section"]), ("Jira", "auto", "Later"))
+        self.assertEqual((self.m.tracker(cfg), cfg["new_section"]), ("Jira", "Later"))
+        self.assertNotIn("sync", self.m.load("settings", {}), "the chat cannot turn on syncing by itself")
 
     def test_older_asana_items_and_rules(self):
         self.m.save("notes", [{"source": "asana", "text": "Only the Platform project"}])
@@ -582,6 +583,60 @@ class Inbox(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+
+    def test_themes(self):
+        """Related things share a theme, shown before the title; g groups by it."""
+        items = [item("pr:a", "pr", "P2", "Serve the gizmo API over HTTPS", theme="Gizmo"),
+                 item("pr:b", "pr", "P1", "Put the gizmo behind a gateway", theme="Gizmo"),
+                 item("t:c", "task", "P1", "Rotate the gizmo key", theme="Gizmo"),
+                 item("slack:d", "slack", "P0", "Login is down", theme="Login"),
+                 item("mail:e", "email", "P3", "A question")]
+        self.m.save("items", {"items": items, "sources": []})
+        rows = self.m.by_theme(self.m.current()[1])
+        heads = [(r["header"], r["count"]) for r in rows if r.get("header")]
+        self.assertEqual(heads, [("Login", 1), ("Gizmo", 3), ("No theme", 1)],
+                         "most urgent theme first, then by size; none last")
+        gizmo = [r["id"] for r in rows[rows.index(next(r for r in rows if r.get("header") == "Gizmo")) + 1:][:3]]
+        self.assertEqual(gizmo[0] in ("pr:b", "t:c"), True, "by priority within a theme")
+        # Yours beats a refresh's; the chat can set it; the next refresh hears of them.
+        self.m.apply_chat({"reply": "ok", "updates": [{"id": "mail:e", "theme": "Gizmo"},
+                                                       {"id": "slack:d", "theme": ""}]})
+        new = {i["id"]: i for i in self.m.current()[1]}
+        self.assertEqual((new["mail:e"]["theme"], new["slack:d"]["theme"]), ("Gizmo", ""))
+        self.assertEqual(self.m.themes_in(items, self.m.load("prefs", {})), ["Gizmo"])
+        self.assertIn("Themes so far: Gizmo", self.m.refresh_prompt())
+        self.assertEqual(len(self.m.clean_item({"id": "x", "theme": "A very long theme name indeed"})["theme"]), 24)
+
+    def test_add_your_own(self):
+        """+ (or the chat): into a section of your list (a sync makes it a task there) or into New."""
+        M = self.m.MARK
+        self.m.save("order", [M + "Doing", M + "Later"])
+        k = self.m.add_mine("Write the runbook", section="later")
+        self.assertEqual(self.m.section_of(self.m.load("order", []), k), "Later")
+        plan = self.m.sync_plan()
+        self.assertEqual([(c["op"], c["item"], c["section"]) for c in plan], [("create", k, "Later")])
+        k2 = self.m.add_mine("Someday idea", todo=False)
+        todo, new = self.m.current()[:2]
+        self.assertIn(k2, self.ids(new))
+        self.assertNotIn(k2, [c["item"] for c in self.m.sync_plan()], "off your list: not synced")
+        self.m.apply_chat({"reply": "ok", "add_items": [{"title": "Call the vendor", "section": "Doing"},
+                                                         {"title": "Read the RFC", "todo": False}]})
+        mine = {i["title"]: i["id"] for i in self.m.load("manual", [])}
+        order = self.m.load("order", [])
+        self.assertEqual(self.m.section_of(order, mine["Call the vendor"]), "Doing")
+        self.assertNotIn(mine["Read the RFC"], order)
+
+    def test_never_syncs_by_itself(self):
+        """Even an old settings file asking for it: a scheduled pass only ever refreshes."""
+        self.tracker_setup()
+        self.m.save("order", [self.m.MARK + "Doing", "slack:9"])
+        self.assertTrue(self.m.sync_plan(), "there is something to sync")
+        self.m.save("settings", {"sync": "auto", "auto_refresh_minutes": 0})
+        calls = []
+        self.m.sync_start = lambda *a, **k: calls.append(a)
+        self.m.refresh = lambda *a, **k: calls.append(("refresh",))
+        self.m.auto()
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

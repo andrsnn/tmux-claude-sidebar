@@ -37,8 +37,8 @@ there in the tracker moves here too. S shows what a sync would change in
 the tracker: create a task for each to-do item that has none (unless one
 already exists for it), move tasks to the section you put them in, complete
 the ones you marked done. Nothing is written until you press Enter there,
-and then only with that tracker's tools, never deleting anything. Once you
-trust it, say "sync by itself" in the chat.
+and then only with that tracker's tools, never deleting anything. A sync
+never runs by itself: only when you press S and then Enter.
 
 Everything is kept on this computer, in ~/.tmux/claude-sidebar-inbox/.
 Python 3.7+, standard library only.
@@ -84,15 +84,13 @@ WRITE_WORDS = ("post", "send", "create", "update", "delete", "remove", "add", "e
 GH_READ = ("gh search prs:*", "gh search issues:*", "gh pr list:*", "gh pr view:*",
            "gh pr status:*", "gh pr checks:*", "gh auth status:*")
 DEFAULT_SETTINGS = {"model": "sonnet", "chat_model": "haiku", "auto_refresh_minutes": 0,
+                    "group_by_theme": False,  # g in the inbox
                     "tracker": "Asana",       # or "Jira", "Linear", ...; "none" turns it off
                     "tracker_list": "",       # your own task list, if not Asana's "My tasks"
                     "tracker_server": "",     # its MCP server, if the name does not say
-                    "sync": "manual",         # or "auto": sync by itself after it is due
                     "new_section": ""}        # where new to-dos go (default: the first section)
 REFRESH_TIMEOUT = 600
 SYNC_TIMEOUT = 600
-AUTO_SYNC_EVERY = 15 * 60
-AUTO_SYNC_MAX = 15           # more changes than this wait for you to look (S)
 # A sync may use any tool of the tracker's server except these.
 SYNC_DENY = ("delete", "trash", "archive", "remove", "comment", "story", "post", "send",
              "message", "share", "invite", "merge", "attach", "upload", "duplicate", "follower")
@@ -109,6 +107,7 @@ ITEM_PROPS = {
     "state": {"type": "string"},
     "priority": {"type": "string", "enum": list(PRIORITIES)},
     "why": {"type": "string"},
+    "theme": {"type": "string"},
     "section": {"type": "string"},
     "links": {"type": "array", "items": {"type": "string"}},
     "task_url": {"type": "string"}}
@@ -149,7 +148,8 @@ CHAT_SCHEMA = {
             "properties": {"title": {"type": "string"}, "url": {"type": "string"},
                            "who": {"type": "string"},
                            "priority": {"type": "string", "enum": list(PRIORITIES)},
-                           "why": {"type": "string"}},
+                           "why": {"type": "string"}, "section": {"type": "string"},
+                           "todo": {"type": "boolean"}},
             "required": ["title"]}},
         "updates": {"type": "array", "items": {
             "type": "object",
@@ -160,13 +160,13 @@ CHAT_SCHEMA = {
                 "pinned": {"type": "boolean"},
                 "snooze_days": {"type": "number"},
                 "section": {"type": "string"},
-                "no_sync": {"type": "boolean"}},
+                "no_sync": {"type": "boolean"},
+                "theme": {"type": "string"}},
             "required": ["id"]}},
         "refresh_now": {"type": "boolean"},
         "auto_refresh_minutes": {"type": "integer"},
         "settings": {"type": "object", "properties": {
             "tracker": {"type": "string"},
-            "sync": {"type": "string", "enum": ["manual", "auto"]},
             "new_section": {"type": "string"}}}},
     "required": ["reply"]}
 
@@ -223,13 +223,18 @@ move, label or close anything, even if a tool would let you.
 
 {rules}{dismissed}{previous}
 Return the JSON only. One item per thing the user may need to act on, at \
-most 40, the most important first.
+most 60, the most important first.
 - id: the item's URL if it has one, else "<source>:<stable id>". Keep the \
 same id for the same thing across refreshes.
 - priority: P0 (needs them now: an active incident, someone blocked on them \
 today), P1 (today), P2 (this week), P3 (whenever). P0 goes straight onto \
 their to-do list, so use it sparingly.
 - why: why that priority, at most 8 words, specific.
+- theme: 1 or 2 words naming what it is part of (a project, service, \
+incident or effort), the same for everything related, across sources: \
+the PRs, tasks and threads about one service share its name. Reuse a theme \
+below when it fits; leave it empty if nothing else is related.
+{themes}
 - who: the person or channel it is from or waiting on.
 - group: for tasks "Project > Section"; for Slack the channel or "DM"; for \
 pull requests the repository; for email the sender's domain.
@@ -243,15 +248,24 @@ pull requests the repository; for email the sender's domain.
 - url: a link to open it, if there is one.
 {task_fields}"""
 
-TASK_SOURCE = """- task: tasks in {tracker} assigned to the user that are not done, but \
-only those that matter now: overdue or due within 7 days, assigned to them \
-in the last 7 days, about something else in the list (a pull request, a \
-thread: list that too, with the task's URL as its task_url), or listed \
-below as on their to-do list. Leave the rest of the backlog out. Each as \
-its own item, with due date, project and section. kind "assigned to you" \
-if someone else assigned it in the last 7 days (who: who assigned it), else \
-"task". Priority P3 unless it is overdue, due within 2 days, or someone is \
-waiting on it.
+TASK_SOURCE = """- task: tasks in {tracker} that are not done and matter now. Look at both:
+  - the user's own task list ({tasklist}): every task in a section about \
+now or soon (e.g. "Today", "This week", "Next week", "Doing", "In \
+progress"), with or without a due date; from other sections (later, \
+someday, backlog) only what is overdue or due within 7 days; and what \
+someone else assigned them in the last 7 days;
+  - the current sprint of their projects (a section or board column marked \
+current, or named after the sprint whose dates include today): the tasks \
+assigned to them, and the unassigned ones (kind "sprint, unassigned", P3, \
+so they can pick some up).
+  Also list tasks about something else in the list (a pull request, a \
+thread: list that too, with the task's URL as its task_url), and those \
+listed below as on their to-do list. Leave the rest of the backlog out. \
+Each as its own item, with due date, project and section. kind "assigned \
+to you" if someone else assigned it in the last 7 days (who: who assigned \
+it), else "task". Priority P3 unless it is overdue, due within 2 days, in \
+a section for today, or someone is waiting on it. Fetch tasks a section or \
+project at a time, not one by one.
 {keep}"""
 
 TASK_FIELDS = """- section (tasks only): the section of the user's own task list \
@@ -299,12 +313,17 @@ the api repo", "anything from my manager is urgent"), add a rule for the \
 right source ("all" if it is about everything), written as an instruction \
 for the next refresh. Apply it now to matching items with "updates": status \
 "dismissed" for what is not relevant, a priority for what changes.
-- When they ask to add something of their own to do, use "add_items". But \
+- When they ask to add something of their own to do, use "add_items" \
+(with "section" when they say where, e.g. "to later"; "todo": false when \
+they want it kept off their list, in New). But \
 if it is already in the lists (e.g. "reply to erin" and there is an email \
 from erin), put that item on their to-do list instead (updates, status \
 "todo"), so it is not there twice.
 - When they ask to move something onto or off their to-do list, use \
 "updates" with status "todo", "done" or "dismissed".
+- When they ask to group things ("the gateway PRs belong together", "rename \
+the Billing theme to Payments"), set "theme" on each matching item in "updates" \
+(1 or 2 words; "" for none). Themes are shown before titles.
 - When they ask what rules you have, list them in "reply", by source. When \
 they ask to drop one, use "remove_rules" with its number.
 - When they ask about the items, answer from the lists in "reply".
@@ -316,17 +335,16 @@ auto_refresh_minutes only when they ask how often it refreshes by itself \
 put an item in a section, use "updates" with "section" (one of: {sections}). \
 When they say something should never become a task, use no_sync. Change \
 "settings" only when they ask: tracker (the tool their tasks are in, "none" \
-to turn it off), sync ("auto" to sync by itself, "manual" to only sync when \
-they press S), new_section (where new to-dos go).
-You never change {tracker} yourself: they press S in the inbox to see and \
-apply a sync. Never reorder their to-do list yourself. Keep "reply" to one \
+to turn it off), new_section (where new to-dos go).
+You never change {tracker} yourself, and nothing syncs by itself: they \
+press S in the inbox to see and apply a sync, every time. Never reorder their to-do list yourself. Keep "reply" to one \
 or two short plain sentences.
 
 Rules so far:
 {rules}
 Refreshes by itself every {auto} minutes (0 = only when asked). Sync: {sync}.
 
-To do (their order; id | source | priority | title | who | group | state | section):
+To do (their order; id | source | priority | title | who | group | state | section | theme):
 {todo}
 New (not triaged yet):
 {new}
@@ -475,7 +493,39 @@ def decorate(it, prefs):
         it["task_url"] = p["task_url"]
     if p.get("no_sync"):
         it["no_sync"] = True
+    if p.get("theme") is not None:
+        it["theme"] = p["theme"]             # yours ("" = none) beats a refresh's
     return it
+
+
+def themes_in(items, prefs):
+    """Themes in use, most used first (yours count too)."""
+    count = {}
+    for i in items:
+        t = (prefs.get(i.get("id"), {}).get("theme") if prefs.get(i.get("id"), {}).get("theme") is not None
+             else i.get("theme")) or ""
+        if t:
+            count[t] = count.get(t, 0) + 1
+    return [t for t, _ in sorted(count.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
+
+
+def by_theme(rows):
+    """Rows grouped under a header per theme: the most urgent theme first,
+    then the bigger one; within a theme by priority. No theme goes last."""
+    groups = {}
+    for i in rows:
+        groups.setdefault(i.get("theme") or "", []).append(i)
+    rank = lambda i: (PRIORITIES.index(i["priority"]), -parse_time(i.get("updated")))
+    order = sorted((t for t in groups if t), key=lambda t: (min(rank(i) for i in groups[t])[0],
+                                                            -len(groups[t]), t.lower()))
+    if "" in groups:
+        order.append("")
+    out = []
+    for t in order:
+        rs = sorted(groups[t], key=rank)
+        out.append({"header": t or "No theme", "count": len(rs), "theme_header": True})
+        out += rs
+    return out
 
 
 def board(items, prefs, order, now=None):
@@ -887,10 +937,14 @@ def section_of(order, k):
     return None
 
 
-def add_mine(title, url="", who="", priority="P2", why=""):
-    """Something of your own, straight onto your to-do list."""
+def add_mine(title, url="", who="", priority="P2", why="", section=None, todo=True):
+    """Something of your own: onto your to-do list (in section, if given:
+    a sync then makes it a task there), or with todo=False into New."""
     manual = load("manual", [])
-    k = "mine:%d" % int(time.time() * 1000)
+    n, taken = int(time.time() * 1000), {i.get("id") for i in manual}
+    while "mine:%d" % n in taken:          # two in the same millisecond (the chat adds several)
+        n += 1
+    k = "mine:%d" % n
     it = {"id": k, "source": "mine", "title": " ".join(title.split())[:300], "priority":
           priority if priority in PRIORITIES else "P2", "updated":
           datetime.now().astimezone().isoformat(timespec="seconds")}
@@ -899,7 +953,10 @@ def add_mine(title, url="", who="", priority="P2", why=""):
             it[key] = v
     manual.append(clean_item(it))
     save("manual", manual)
-    accept(k)
+    if todo:
+        secs = sections_in(load("order", []))
+        sec = next((x for x in secs if section and x.lower() == str(section).strip().lower()), None)
+        accept(k, section=sec)
     return k
 
 
@@ -1215,8 +1272,10 @@ def extract_json(text):
 
 def clean_item(i):
     keep = ("id", "source", "kind", "group", "title", "url", "who", "updated", "state", "priority",
-            "why", "section", "task_url")
+            "why", "section", "task_url", "theme")
     out = {k: " ".join(str(i.get(k, "")).split())[:300] for k in keep if i.get(k) not in (None, "")}
+    if out.get("theme"):
+        out["theme"] = out["theme"][:24]
     for k in ("url", "task_url"):
         if out.get(k) and not re.match(r"^https?://", out[k]):
             out.pop(k)
@@ -1292,8 +1351,8 @@ def cancel():
 
 
 def auto():
-    """Called by the scheduler every pass: refresh if it is time; with auto
-    sync on, sync if it is time and the changes are few."""
+    """Called by the scheduler every pass: refresh (read only) if it is time.
+    It never syncs: writing to your tracker only happens when you press S."""
     cfg = settings()
     if refreshing() or syncing():
         return
@@ -1301,14 +1360,6 @@ def auto():
     last = max(load("items", {}).get("refreshed_at", 0), load("status", {}).get("started", 0))
     if mins > 0 and time.time() - last >= mins * 60:
         refresh(True)
-        return
-    if cfg.get("sync") != "auto" or not tracker(cfg):
-        return
-    if time.time() - load("syncstat", {}).get("started", 0) < AUTO_SYNC_EVERY:
-        return
-    plan = sync_plan()
-    if plan and len(plan) <= AUTO_SYNC_MAX:
-        sync_start(plan, True, auto_=True)
 
 
 def refresh_prompt(now=None):
@@ -1337,9 +1388,11 @@ def refresh_prompt(now=None):
     w = working_on()
     working = ("\nWhat they are working on right now, in their Claude Code windows (rank "
                "what is about the same things higher):\n" + "".join("- %s\n" % x for x in w)) if w else ""
+    known = themes_in(items, prefs)
+    themes = ("  Themes so far: %s\n" % ", ".join(known[:30])) if known else ""
     return REFRESH_PROMPT.format(
-        now=when, rules=r, dismissed=d, previous=p, working=working,
-        task_source=TASK_SOURCE.format(tracker=t, keep=keep) if t else "",
+        now=when, rules=r, dismissed=d, previous=p, working=working, themes=themes,
+        task_source=TASK_SOURCE.format(tracker=t, keep=keep, tasklist=tasklist(cfg)) if t else "",
         task_fields=TASK_FIELDS.format(tracker=t, tasklist=tasklist(cfg)) if t else "")
 
 
@@ -1557,9 +1610,9 @@ def chat(message):
         return no_claude() + "."
     cfg = settings()
     todo, new, _, _, order = current()
-    row = lambda i: "%s | %s | %s | %s | %s | %s | %s | %s" % (
+    row = lambda i: "%s | %s | %s | %s | %s | %s | %s | %s | %s" % (
         i["id"], i["source"], i["priority"], i.get("title", "")[:120], i.get("who", ""),
-        i.get("group", ""), i.get("state", ""), i.get("in_section") or "")
+        i.get("group", ""), i.get("state", ""), i.get("in_section") or "", i.get("theme", ""))
     rs = rules()
     t = tracker(cfg)
     system = CHAT_PROMPT.format(
@@ -1567,7 +1620,7 @@ def chat(message):
         auto=cfg["auto_refresh_minutes"],
         tracker=t or "none, turned off",
         sections=", ".join('"%s"' % x for x in sections_in(order)) or "none yet",
-        sync=("by itself (auto)" if cfg.get("sync") == "auto" else "only when they press S") if t else "off",
+        sync="only when they press S" if t else "off",
         todo="\n".join(row(i) for i in todo[:100]) or "(empty)",
         new="\n".join(row(i) for i in new[:100]) or "(empty)")
     try:
@@ -1608,7 +1661,8 @@ def apply_chat(data, now=None):
     for it in data.get("add_items", []) or []:
         if isinstance(it, dict) and str(it.get("title", "")).strip():
             add_mine(str(it["title"]), it.get("url", ""), it.get("who", ""),
-                     it.get("priority", "P2"), it.get("why", ""))
+                     it.get("priority", "P2"), it.get("why", ""),
+                     section=it.get("section") or None, todo=it.get("todo", True) is not False)
     ids = {i.get("id") for i in all_items()}
     for u in data.get("updates", []) or []:
         if not isinstance(u, dict) or u.get("id") not in ids:
@@ -1630,6 +1684,8 @@ def apply_chat(data, now=None):
                 place(k, sec)
         if "no_sync" in u:
             set_pref(k, no_sync=True if u["no_sync"] else None)
+        if isinstance(u.get("theme"), str):
+            set_pref(k, theme=" ".join(u["theme"].split())[:24])
     cfg = load("settings", {})
     mins = data.get("auto_refresh_minutes")
     if isinstance(mins, int) and mins >= 0:
@@ -1637,8 +1693,6 @@ def apply_chat(data, now=None):
     new = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     if isinstance(new.get("tracker"), str) and new["tracker"].strip():
         cfg["tracker"] = " ".join(new["tracker"].split())[:40]
-    if new.get("sync") in ("manual", "auto"):
-        cfg["sync"] = new["sync"]
     if isinstance(new.get("new_section"), str):
         cfg["new_section"] = " ".join(new["new_section"].split())[:80]
     if cfg != load("settings", {}):
@@ -1776,6 +1830,13 @@ def ui(stdscr, args):
                                  ("cyan", curses.COLOR_CYAN)), 1):
         curses.init_pair(n, fg, -1)
         pal[k] = curses.color_pair(n)
+    many = curses.COLORS >= 256
+    theme_fg = (110, 151, 180, 182, 117, 223) if many else (
+        curses.COLOR_BLUE, curses.COLOR_GREEN, curses.COLOR_YELLOW, curses.COLOR_MAGENTA,
+        curses.COLOR_CYAN, curses.COLOR_WHITE)
+    for m, fg in enumerate(theme_fg):
+        curses.init_pair(20 + m, fg, -1)
+    tcolor = lambda t: curses.color_pair(20 + sum(map(ord, t)) % len(theme_fg)) | curses.A_BOLD
     dim, bold = curses.A_DIM, curses.A_BOLD
     undone = undo_auto_tasks()             # once: tasks an older version put on your list
     stdscr.timeout(1000)       # redraw each second: a background refresh lands live
@@ -1789,6 +1850,7 @@ def ui(stdscr, args):
     was_running = refreshing()
     asked = False              # you pressed r here: say when it lands
     skipped = set()            # (op, item) left out of this sync
+    pending = ""               # a to-do you typed, waiting for where it goes
     undo = []                  # (prefs, order) before each change
     first = True
     if undone:
@@ -1831,6 +1893,8 @@ def ui(stdscr, args):
             rows = [i for i in rows if all(w in " ".join(str(v) for v in i.values()).lower() for w in q)]
         elif view == "To do" and rows:
             rows = with_headers(rows, secs)
+        if view != "To do" and cfg.get("group_by_theme") and rows:
+            rows = by_theme(rows)
         if follow:
             sel = next((n for n, i in enumerate(rows) if i.get("id") == follow), sel)
             follow = None
@@ -1890,7 +1954,9 @@ def ui(stdscr, args):
             put(0, x0 + cwidth_s(r), tail, pal["accent"])
         elif st.get("error"):
             e = "last refresh failed: " + st["error"]
-            put(0, max(10, w - min(len(e), w // 2) - 3), clip(e, w // 2), pal["P0"])
+            x0 = max(12 + cwidth_s(info), w - cwidth_s(e) - 3)         # after the counts, never over them
+            if x0 < w - 12:
+                put(0, x0, clip(e, w - x0 - 3), pal["P0"])
         # Views.
         x = 1
         for n, (label, vrows) in enumerate(vs):
@@ -1968,10 +2034,7 @@ def ui(stdscr, args):
             if sst.get("error") and not syncing(sst):
                 put(y, 3, "Last sync: " + sst["error"], pal["P0"])
                 y += 1
-            put(y, 3, ("Syncs by itself every %d min when there are at most %d changes (tell it "
-                       "\"sync only when I ask\" to stop)." % (AUTO_SYNC_EVERY // 60, AUTO_SYNC_MAX))
-                if cfg.get("sync") == "auto" else
-                "Only when you press Enter here. Once you trust it, tell it \"sync by itself\".", dim)
+            put(y, 3, "Only when you press Enter here: it never syncs by itself.", dim)
         elif mode == "rules":
             rs = rules()
             put(3, 1, "Rules", pal["cyan"] | bold)
@@ -2014,7 +2077,9 @@ def ui(stdscr, args):
             for n, it in enumerate(rows[top:top + list_h]):
                 y = 4 + n
                 if it.get("header"):
-                    put(y, 4, it["header"], (pal["cyan"] | bold) if it["count"] else dim)
+                    hc = (tcolor(it["header"]) if it["header"] != "No theme" else dim) if it.get("theme_header") else (
+                        (pal["cyan"] | bold) if it["count"] else dim)
+                    put(y, 4, it["header"], hc)
                     put(y, 6 + cwidth_s(it["header"]), str(it["count"]), dim)
                     continue
                 chosen = top + n == sel
@@ -2035,7 +2100,13 @@ def ui(stdscr, args):
                     put(y, 15, "+" if op == "create" else ("→" if op == "move" else "✓"), base | pal["accent"])
                 elif tname and (it["source"] == "task" or it.get("task_url")):
                     put(y, 15, "↔", base | dim)
-                put(y, 17, clip(it.get("title", ""), itemw), base)
+                th = it.get("theme") or ""
+                if th and not (cfg.get("group_by_theme") and view != "To do"):   # grouped: the header says it
+                    tag = clip(th, max(6, itemw // 3))
+                    put(y, 17, tag, base | tcolor(th))
+                    put(y, 17 + cwidth_s(tag), clip(" · " + it.get("title", ""), itemw - cwidth_s(tag)), base)
+                else:
+                    put(y, 17, clip(it.get("title", ""), itemw), base)
                 who = it.get("who") or ""
                 who = "" if who.lower() in ("you", "me") else who
                 put(y, 18 + itemw, clip(who or it.get("group") or "", whow), base | dim)
@@ -2059,6 +2130,7 @@ def ui(stdscr, args):
                 elif cw.get("claude_session"):
                     claude = "Claude: w resumes where it left off"
                 meta = " · ".join(dict.fromkeys(filter(None, [
+                    ("theme: " + it["theme"]) if it.get("theme") else "",
                     it.get("kind", "") or src_label(it["source"], tname).lower(),
                     it.get("group", ""), it.get("who", ""), it.get("url", ""), claude])))
                 put(dy + 2, 1, clip(meta, w - 4), dim)
@@ -2095,8 +2167,13 @@ def ui(stdscr, args):
             put(cy, 1, clip(msg, w - 4), pal["accent"])
         elif last:
             put(cy, 1, clip("↳ " + last, w - 4), dim)
-        if mode in ("chat", "filter", "command"):
-            label = {"chat": "Tell it or ask › ", "filter": "Filter › ",
+        if mode == "place":
+            opts = "  ".join("%d %s" % (n + 1, x) for n, x in enumerate(secs[:9]))
+            dflt = default_section(secs, cfg) if secs else "your to-do list"
+            put(h - 2, 1, clip("Put \"%s\" in: %s   n New (off your list)   ↵ %s   Esc cancel" % (
+                clip(pending, 30), opts, dflt), w - 3), pal["accent"] | bold)
+        elif mode in ("chat", "filter", "command", "add"):
+            label = {"chat": "Tell it or ask › ", "filter": "Filter › ", "add": "New to-do › ",
                      "command": "Start Claude with (empty: claude) › "}[mode]
             put(h - 2, 1, label, pal["accent"] | bold)
             put(h - 2, 1 + len(label), text)
@@ -2110,8 +2187,8 @@ def ui(stdscr, args):
                 curses.curs_set(0)
             except curses.error:
                 pass
-            put(h - 2, 1, "t tell it or ask   n rules   / filter   r refresh   v steps   C claude command   %sEsc close"
-                % ("S sync to %s   " % tname if tname else ""), dim)
+            put(h - 2, 1, clip("+ add   t tell/ask   n rules   / filter   g themes   r refresh   v steps   C command   %sEsc close"
+                % ("S sync   " if tname else ""), w - 3), dim)
         if mode == "steps":
             keys = "Esc back   r stop the refresh   C how Claude Code is started"
         elif mode == "sync":
@@ -2131,11 +2208,33 @@ def ui(stdscr, args):
             continue                                    # the 1 s tick
         except KeyboardInterrupt:
             return
-        if mode in ("chat", "filter", "command"):
+        if mode == "place":
+            choice = None
+            if k in ("\x1b", "\x03", "\x07"):
+                mode, msg = "table", "Not added."
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                choice = (True, None)
+            elif k in ("n", "N"):
+                choice = (False, None)
+            elif isinstance(k, str) and k.isdigit() and 0 < int(k) <= len(secs[:9]):
+                choice = (True, secs[int(k) - 1])
+            if choice:
+                remember()
+                add_mine(pending, section=choice[1], todo=choice[0])
+                write_summary()
+                where = choice[1] or (default_section(secs, cfg) if secs else "your to-do list")
+                msg = ("Added to %s%s." % (where, (". S syncs it to %s" % tname) if tname else "")) if choice[0] \
+                    else "Added to New, off your list (a puts it on)."
+                mode, pending = "table", ""
+            continue
+        if mode in ("chat", "filter", "command", "add"):
             if k in ("\x1b", "\x03", "\x07"):
                 mode, text = "table", ""
             elif k in ("\n", "\r", curses.KEY_ENTER):
-                if mode == "command":
+                if mode == "add":
+                    pending, text = text.strip(), ""
+                    mode = "place" if pending else "table"
+                elif mode == "command":
                     err, saved = set_claude_command(text)
                     msg = err or ("Claude Code starts with: %s" % saved if saved
                                   else "Claude Code starts as plain claude.")
@@ -2230,8 +2329,17 @@ def ui(stdscr, args):
             mode, rule_sel = "rules", 0
         elif k == "v":
             mode = "steps"
+        elif k == "g":
+            cfg_ = load("settings", {})
+            cfg_["group_by_theme"] = not cfg.get("group_by_theme")
+            save("settings", cfg_)
+            sel, top = 0, 0
+            msg = ("Grouped by theme (g: by priority again)." if cfg_["group_by_theme"]
+                   else "By priority (g groups by theme).")
         elif k == "C":
             mode, text = "command", claude_command_text()
+        elif k == "+":
+            mode, text = "add", ""
         elif k == "S":
             if tname:
                 mode, plan_sel, skipped = "sync", 0, set()

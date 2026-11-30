@@ -105,6 +105,17 @@ From the top:
     straight onto your list just below what you pinned. When something is
     resolved at the source (PR merged, message answered) it leaves the
     lists; if a source could not be read, its items stay as they were.
+  - **Themes**: related things share a theme, shown before the title
+    ("Checkout · Elevated 5xx", "Session cache · Ship the session cache"):
+    a refresh names them, the same across sources, and reuses them; tell
+    the chat to change one ("the gateway PRs are part of Session cache").
+    `g` groups New and every tab by theme, the most urgent theme first.
+
+    ![New, grouped by theme with g: made-up items under Plugins, Sampling, Session cache, Vendors and Tokens, each theme with its count, the most urgent first.](docs/inbox-themes.png)
+  - **Add your own**: `+`, type it, then pick where it goes: a section of
+    your list (`1`-`9`, `Enter` for the usual one; `S` then syncs it to the
+    tracker as a task in that section) or `n` for New, off your list. The
+    chat does it too ("add: write the runbook, to later").
   - **Views**: `Tab` moves through To do, New, each source and each Asana
     project (a small Asana viewer). STATE starts with how it reaches you:
     "your review" or "team review" (code owners), "yours", "@you", "@team",
@@ -143,10 +154,12 @@ From the top:
       them, and a task on your list that you move in the tracker moves here
       too. A tracker is usually behind what you really work on (Slack and
       pull requests), so it is a source, not the truth: only tasks that
-      matter now come in (due within a week, just assigned to you, about a
-      PR or thread in the list, or already on your list), as *New*, never
-      straight onto your list, and at low priority unless one is due or
-      someone waits on it. The rest of the backlog stays out.
+      matter now come in, as *New*, never straight onto your list. That is
+      every task in a section of your list about now or soon ("Today",
+      "This week", "Next week", "Doing"), the current sprint of your
+      projects (yours, and the unassigned ones at low priority), what is
+      due within a week or was just assigned to you, and what is about a
+      PR or thread in the list. The rest of the backlog stays out.
     - **One row per thing**: a PR or thread a task links to is shown as
       that task, with the urgency, state and person of what it is about
       (`L` opens the PR or thread; it also stays in its own tab, so your
@@ -162,10 +175,10 @@ From the top:
     - **Careful writes**: a sync may use only that tracker's MCP tools (no
       shell, no other connectors), never ones that delete, archive,
       comment or message, and it searches first so nothing is made twice.
-    - **Automatic, once you trust it**: tell it "sync by itself" (it then
-      syncs every 15 minutes when there are at most 15 changes; more wait
-      for you). "Use Jira", "turn off Asana" and "put new to-dos in Up
-      next" work the same way.
+    - **Never by itself**: a sync only runs when you press `S` and then
+      `Enter`; refreshes (also automatic ones) only read. "Use Jira",
+      "turn off Asana" and "put new to-dos in Up next" in the chat change
+      the setup.
 
     ![The sync preview: four checked changes (create three tasks, complete one), what tools it may use, and that it only runs when you press Enter.](docs/inbox-sync.png)
   - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
