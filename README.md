@@ -114,8 +114,11 @@ From the top:
     ![New, grouped by theme with g: made-up items under Plugins, Sampling, Session cache, Vendors and Tokens, each theme with its count, the most urgent first.](docs/inbox-themes.png)
   - **Add your own**: `+`, type it, then pick where it goes: a section of
     your list (`1`-`9`, `Enter` for the usual one; `S` then syncs it to the
-    tracker as a task in that section) or `n` for New, off your list. The
-    chat does it too ("add: write the runbook, to later").
+    tracker as a task in that section) or `n` for New, off your list. `i`
+    there makes it internal: yours alone, never synced to the tracker
+    ("renew my passport"); `i` on your list switches it for any item
+    (marked `–`). The chat does it too ("add: write the runbook, to later",
+    "add: renew my passport, internal").
   - **Views**: `Tab` moves through To do, New, each source and each Asana
     project (a small Asana viewer). STATE starts with how it reaches you:
     "your review" or "team review" (code owners), "yours", "@you", "@team",

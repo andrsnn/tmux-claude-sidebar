@@ -176,7 +176,7 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.tool_prefix("my-server.v2"), "my-server_v2")
         args = self.m.permission_args(["claude.ai Gmail", "github"])
         self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
-        self.assertEqual(args[args.index("--tools") + 1], "Bash", "no Read: it could open any file")
+        self.assertEqual(args[args.index("--tools") + 1], "Bash,ToolSearch", "no Read: it could open any file")
         allow = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
         deny = args[args.index("--disallowedTools") + 1:]
         self.assertIn("mcp__claude_ai_Gmail__*search*", allow)
@@ -353,9 +353,9 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.tracker_server(servers, {"tracker": "Asana", "tracker_server": "mine"}), "mine")
         self.assertEqual(self.m.tracker_server(servers, {"tracker": "none"}), "")
         args = self.m.sync_permission_args("claude.ai Asana")
-        self.assertEqual(args[args.index("--tools") + 1], "", "no shell, no files")
+        self.assertEqual(args[args.index("--tools") + 1], "ToolSearch", "no shell, no files; tools can be looked up")
         allow = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
-        self.assertEqual(allow, ["mcp__claude_ai_Asana__*"])
+        self.assertEqual(allow, ["mcp__claude_ai_Asana__*", "ToolSearch"])
         deny = args[args.index("--disallowedTools") + 1:]
         for w in ("delete", "trash", "archive", "comment", "send", "post"):
             self.assertIn("mcp__claude_ai_Asana__*%s*" % w, deny)
@@ -668,6 +668,20 @@ class Inbox(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+    def test_internal_to_dos_never_go_to_the_tracker(self):
+        M = self.m.MARK
+        self.m.save("order", [M + "Doing"])
+        k = self.m.add_mine("Renew my passport", internal=True)
+        self.assertIn(k, self.ids(self.m.current()[0]), "on your list")
+        self.assertEqual(self.m.sync_plan(), [], "never synced")
+        self.m.apply_chat({"reply": "ok", "add_items": [{"title": "Book the dentist", "internal": True},
+                                                         {"title": "Write the runbook"}]})
+        plan = [c["title"] for c in self.m.sync_plan()]
+        self.assertEqual(plan, ["Write the runbook"])
+        runbook = next(i["id"] for i in self.m.load("manual", []) if i["title"] == "Write the runbook")
+        self.m.set_pref(runbook, no_sync=True)          # i on the list
+        self.assertEqual(self.m.sync_plan(), [])
 
 
 if __name__ == "__main__":

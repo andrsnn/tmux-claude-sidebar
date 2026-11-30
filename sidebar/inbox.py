@@ -149,7 +149,7 @@ CHAT_SCHEMA = {
                            "who": {"type": "string"},
                            "priority": {"type": "string", "enum": list(PRIORITIES)},
                            "why": {"type": "string"}, "section": {"type": "string"},
-                           "todo": {"type": "boolean"}},
+                           "todo": {"type": "boolean"}, "internal": {"type": "boolean"}},
             "required": ["title"]}},
         "updates": {"type": "array", "items": {
             "type": "object",
@@ -315,7 +315,9 @@ for the next refresh. Apply it now to matching items with "updates": status \
 "dismissed" for what is not relevant, a priority for what changes.
 - When they ask to add something of their own to do, use "add_items" \
 (with "section" when they say where, e.g. "to later"; "todo": false when \
-they want it kept off their list, in New). But \
+they want it kept off their list, in New; "internal": true when it is \
+theirs alone and must never go to the tracker, e.g. something personal). \
+"updates" with no_sync true makes an existing one internal. But \
 if it is already in the lists (e.g. "reply to erin" and there is an email \
 from erin), put that item on their to-do list instead (updates, status \
 "todo"), so it is not there twice.
@@ -937,7 +939,7 @@ def section_of(order, k):
     return None
 
 
-def add_mine(title, url="", who="", priority="P2", why="", section=None, todo=True):
+def add_mine(title, url="", who="", priority="P2", why="", section=None, todo=True, internal=False):
     """Something of your own: onto your to-do list (in section, if given:
     a sync then makes it a task there), or with todo=False into New."""
     manual = load("manual", [])
@@ -953,6 +955,8 @@ def add_mine(title, url="", who="", priority="P2", why="", section=None, todo=Tr
             it[key] = v
     manual.append(clean_item(it))
     save("manual", manual)
+    if internal:
+        set_pref(k, no_sync=True)          # yours alone: never synced to the tracker
     if todo:
         secs = sections_in(load("order", []))
         sec = next((x for x in secs if section and x.lower() == str(section).strip().lower()), None)
@@ -1005,7 +1009,10 @@ def permission_args(servers):
     deny = ["mcp__*__*%s*" % w for w in WRITE_WORDS]
     # No Read tool: it could open any file, and what a refresh reads (messages,
     # mail) is not to be trusted with that.
-    return (["--permission-mode", "dontAsk", "--tools", "Bash",
+    # ToolSearch: with many connectors their tools are deferred and must be looked
+    # up (it waits for ones still connecting). It runs nothing itself.
+    allow += ["ToolSearch"]
+    return (["--permission-mode", "dontAsk", "--tools", "Bash,ToolSearch",
              "--allowedTools"] + allow + ["--disallowedTools"] + deny)
 
 
@@ -1515,7 +1522,9 @@ def sync_permission_args(server):
     """Only the tracker's tools, none of the built-in ones, and nothing that
     deletes, comments or messages (deny beats allow)."""
     p = tool_prefix(server)
-    return (["--permission-mode", "dontAsk", "--tools", "", "--allowedTools", "mcp__%s__*" % p,
+    # ToolSearch only: the tracker's tools may be deferred (many connectors).
+    return (["--permission-mode", "dontAsk", "--tools", "ToolSearch",
+             "--allowedTools", "mcp__%s__*" % p, "ToolSearch",
              "--disallowedTools"] + ["mcp__%s__*%s*" % (p, w) for w in SYNC_DENY])
 
 
@@ -1663,7 +1672,8 @@ def apply_chat(data, now=None):
         if isinstance(it, dict) and str(it.get("title", "")).strip():
             add_mine(str(it["title"]), it.get("url", ""), it.get("who", ""),
                      it.get("priority", "P2"), it.get("why", ""),
-                     section=it.get("section") or None, todo=it.get("todo", True) is not False)
+                     section=it.get("section") or None, todo=it.get("todo", True) is not False,
+                     internal=it.get("internal") is True)
     ids = {i.get("id") for i in all_items()}
     for u in data.get("updates", []) or []:
         if not isinstance(u, dict) or u.get("id") not in ids:
@@ -1857,6 +1867,7 @@ def ui(stdscr, args):
     asked = False              # you pressed r here: say when it lands
     skipped = set()            # (op, item) left out of this sync
     pending = ""               # a to-do you typed, waiting for where it goes
+    internal = False           # ...and whether it stays out of the tracker
     undo = []                  # (prefs, order) before each change
     first = True
     if undone:
@@ -2102,7 +2113,9 @@ def ui(stdscr, args):
                 put(y, 4, ("★" if it["pinned"] else " ") + pr, base | pal.get(pr, 0) | (bold if pr == "P0" else 0))
                 put(y, 9, src_label(it["source"], tname), base | pal.get(it["source"], 0))
                 op = marks.get(it["id"])
-                if op:
+                if it.get("no_sync"):
+                    put(y, 15, "–", base | dim)
+                elif op:
                     put(y, 15, "+" if op == "create" else ("→" if op == "move" else "✓"), base | pal["accent"])
                 elif tname and (it["source"] == "task" or it.get("task_url")):
                     put(y, 15, "↔", base | dim)
@@ -2153,7 +2166,7 @@ def ui(stdscr, args):
                     elif it.get("task_url"):
                         tl = "%s task: %s" % (tname, it["task_url"] if it["task_url"] != "created" else "made by a sync")
                     elif it.get("no_sync"):
-                        tl = "never made a %s task (you said so)" % tname
+                        tl = "internal: never synced to %s (i changes it)" % tname
                     elif op == "create":
                         tl = "not in %s yet: a sync makes a task in %s (S)" % (tname, it.get("in_section") or tname)
                     else:
@@ -2176,8 +2189,9 @@ def ui(stdscr, args):
         if mode == "place":
             opts = "  ".join("%d %s" % (n + 1, x) for n, x in enumerate(secs[:9]))
             dflt = default_section(secs, cfg) if secs else "your to-do list"
-            put(h - 2, 1, clip("Put \"%s\" in: %s   n New (off your list)   ↵ %s   Esc cancel" % (
-                clip(pending, 30), opts, dflt), w - 3), pal["accent"] | bold)
+            put(h - 2, 1, clip("Put \"%s\" in: %s   n New   ↵ %s   i internal (never in %s): %s   Esc cancel" % (
+                clip(pending, 30), opts, dflt, tname or "the tracker", "ON" if internal else "off"), w - 3),
+                pal["accent"] | bold)
         elif mode in ("chat", "filter", "command", "add"):
             label = {"chat": "Tell it or ask › ", "filter": "Filter › ", "add": "New to-do › ",
                      "command": "Start Claude with (empty: claude) › "}[mode]
@@ -2200,7 +2214,7 @@ def ui(stdscr, args):
         elif mode == "sync":
             keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
         elif view == "To do":
-            keys = "↵ open  L linked  w Claude on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
+            keys = "↵ open  L linked  w Claude on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  i internal  u undo"
         elif view == "New":
             keys = "↵ open  a add to to-do  x not relevant  d done  w Claude on it  1-4 priority  s snooze  u undo"
         else:
@@ -2222,16 +2236,19 @@ def ui(stdscr, args):
                 choice = (True, None)
             elif k in ("n", "N"):
                 choice = (False, None)
+            elif k in ("i", "I"):
+                internal = not internal
             elif isinstance(k, str) and k.isdigit() and 0 < int(k) <= len(secs[:9]):
                 choice = (True, secs[int(k) - 1])
             if choice:
                 remember()
-                add_mine(pending, section=choice[1], todo=choice[0])
+                add_mine(pending, section=choice[1], todo=choice[0], internal=internal)
                 write_summary()
                 where = choice[1] or (default_section(secs, cfg) if secs else "your to-do list")
-                msg = ("Added to %s%s." % (where, (". S syncs it to %s" % tname) if tname else "")) if choice[0] \
+                msg = ("Added to %s%s." % (where, " (internal: never synced)" if internal or not tname
+                                           else ". S syncs it to %s" % tname)) if choice[0] \
                     else "Added to New, off your list (a puts it on)."
-                mode, pending = "table", ""
+                mode, pending, internal = "table", "", False
             continue
         if mode in ("chat", "filter", "command", "add"):
             if k in ("\x1b", "\x03", "\x07"):
@@ -2424,6 +2441,11 @@ def ui(stdscr, args):
             elif k == "s":
                 set_pref(it["id"], snooze_until=tomorrow_morning())
                 msg = "Snoozed until tomorrow 9:00."
+            elif k == "i":
+                on = not it.get("no_sync")
+                set_pref(it["id"], no_sync=True if on else None)
+                msg = ("Internal: never synced to %s (i undoes)." % (tname or "the tracker")) if on \
+                    else "Not internal any more: a sync can make it a task."
             else:
                 changed = False
                 undo.pop()

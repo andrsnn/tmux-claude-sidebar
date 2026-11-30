@@ -1442,7 +1442,7 @@ def inbox_checks(c, W):
         refresh_call = [x for x in calls.split("CALL\n") if "json-schema" in x and "add_rules" not in x][-1]
         argv = refresh_call.splitlines()
         check("inbox: refresh runs read only (dontAsk, Bash only, read tools allowed, writes denied)",
-              argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--tools") + 1] == "Bash"
+              argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--tools") + 1] == "Bash,ToolSearch"
               and "mcp__claude_ai_Slack__*search*" in argv and "mcp__*__*post*" in argv
               and "mcp__*__*send*" in argv and "Bash(gh search prs:*)" in argv, refresh_call[:600])
         check("inbox: the refresh prompt says read only and comes after --",
@@ -1656,11 +1656,24 @@ def inbox_checks(c, W):
         c.send("Write the runbook")
         c.send("\r")
         check("inbox: + asks where the new to-do goes (a section, or New)",
-              wait(lambda: b"n New (off your list)" in c.buf, 3), c.buf[-300:])
+              wait(lambda: b"n New" in c.buf and b"i internal" in c.buf, 3), c.buf[-300:])
         c.send("2")
         runbook = lambda: next((i["id"] for i in jl("manual.json", []) if i["title"] == "Write the runbook"), None)
         check("inbox: ...and 2 puts it in the second section (Later)",
               wait(lambda: runbook() and order().index(runbook()) > order().index(M + "Later"), 3), str(order()))
+        c.send("+")
+        wait(lambda: b"New to-do" in c.buf, 3)
+        c.send("Renew my passport")
+        c.send("\r")
+        wait(lambda: b"i internal" in c.buf, 3)
+        c.send("i")
+        check("inbox: i in the + prompt makes it internal", wait(lambda: b": ON" in c.buf, 3), c.buf[-200:])
+        c.send("\r")
+        passport = lambda: next((i["id"] for i in jl("manual.json", []) if i["title"] == "Renew my passport"), None)
+        check("inbox: ...on your list, never to be synced",
+              wait(lambda: passport() in order() and prefs().get(passport(), {}).get("no_sync"), 3), str(prefs()))
+        plan2 = subprocess.run(["python3", "-I", py, "sync"], env=env, capture_output=True, text=True).stdout
+        check("inbox: ...and a sync leaves it out", "Renew my passport" not in plan2 and "Write the runbook" in plan2, plan2)
         calls_before = open(log).read().count("CALL")
         c.send("S")
         check("inbox: S shows what a sync changes in Asana, before anything is done",
@@ -1674,9 +1687,10 @@ def inbox_checks(c, W):
               and prefs().get(mine_id, {}).get("task_url"), str(prefs().get(mine_id)))
         sync_call = [x for x in open(log).read().split("CALL\n") if '"results"' in x][-1].splitlines()
         check("inbox: a sync may use only the Asana tools (no shell), never delete or comment",
-              sync_call[sync_call.index("--tools") + 1] == "" and sync_call[sync_call.index("--permission-mode") + 1] == "dontAsk"
+              sync_call[sync_call.index("--tools") + 1] == "ToolSearch" and sync_call[sync_call.index("--permission-mode") + 1] == "dontAsk"
               and sync_call[sync_call.index("--allowedTools") + 1] == "mcp__claude_ai_Asana__*"
-              and sync_call[sync_call.index("--allowedTools") + 2] == "--disallowedTools"
+              and sync_call[sync_call.index("--allowedTools") + 2] == "ToolSearch"
+              and sync_call[sync_call.index("--allowedTools") + 3] == "--disallowedTools"
               and "mcp__claude_ai_Asana__*delete*" in sync_call and "mcp__claude_ai_Asana__*comment*" in sync_call,
               "\n".join(sync_call[:40]))
         check("inbox: afterwards there is nothing left to sync",
