@@ -1688,10 +1688,9 @@ def inbox_checks(c, W):
         sync_call = [x for x in open(log).read().split("CALL\n") if '"results"' in x][-1].splitlines()
         check("inbox: a sync may use only the Asana tools (no shell), never delete or comment",
               sync_call[sync_call.index("--tools") + 1] == "ToolSearch" and sync_call[sync_call.index("--permission-mode") + 1] == "dontAsk"
-              and sync_call[sync_call.index("--allowedTools") + 1] == "mcp__claude_ai_Asana__*"
-              and sync_call[sync_call.index("--allowedTools") + 2] == "ToolSearch"
-              and sync_call[sync_call.index("--allowedTools") + 3] == "--disallowedTools"
-              and "mcp__claude_ai_Asana__*delete*" in sync_call and "mcp__claude_ai_Asana__*comment*" in sync_call,
+              and sync_call[sync_call.index("--allowedTools") + 1:sync_call.index("--disallowedTools")]
+              == ["mcp__claude_ai_Asana__*", "mcp__Asana__*", "ToolSearch"]
+              and "mcp__*__*delete*" in sync_call and "mcp__*__*comment*" in sync_call,
               "\n".join(sync_call[:40]))
         check("inbox: afterwards there is nothing left to sync",
               wait(lambda: b"Nothing to change" in c.buf, 3), c.buf[-300:])

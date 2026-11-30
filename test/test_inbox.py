@@ -355,10 +355,11 @@ class Inbox(unittest.TestCase):
         args = self.m.sync_permission_args("claude.ai Asana")
         self.assertEqual(args[args.index("--tools") + 1], "ToolSearch", "no shell, no files; tools can be looked up")
         allow = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
-        self.assertEqual(allow, ["mcp__claude_ai_Asana__*", "ToolSearch"])
+        self.assertEqual(allow, ["mcp__claude_ai_Asana__*", "mcp__Asana__*", "ToolSearch"],
+                         "both ways claude.ai connectors' tools are named")
         deny = args[args.index("--disallowedTools") + 1:]
         for w in ("delete", "trash", "archive", "comment", "send", "post"):
-            self.assertIn("mcp__claude_ai_Asana__*%s*" % w, deny)
+            self.assertIn("mcp__*__*%s*" % w, deny)
         p = self.m.sync_prompt([{"id": "c1", "op": "create", "item": "slack:9", "title": "Check alerts",
                                  "section": "Doing"}])
         self.assertIn("never delete", p)
@@ -682,6 +683,22 @@ class Inbox(unittest.TestCase):
         runbook = next(i["id"] for i in self.m.load("manual", []) if i["title"] == "Write the runbook")
         self.m.set_pref(runbook, no_sync=True)          # i on the list
         self.assertEqual(self.m.sync_plan(), [])
+
+    def test_server_status_from_the_start_event(self):
+        init = {"mcp_servers": [{"name": "claude.ai Asana", "status": "connected"},
+                                {"name": "claude.ai Drive", "status": "needs-auth"},
+                                {"name": "claude.ai Slack", "status": "connected"}],
+                "tools": ["ToolSearch", "mcp__Asana__create_task", "mcp__Asana__get_task", "mcp__Slack__search"]}
+        steps = self.m.server_steps(init, watch=["claude.ai Asana"])
+        self.assertEqual([(x["what"], x["ok"]) for x in steps],
+                         [("Asana: connected, 2 tools", True), ("Drive: needs auth", False)])
+        init["tools"] = ["mcp__claudeai_asana__create_task"]
+        bad = self.m.server_steps(init, watch=["claude.ai Asana"])[0]
+        self.assertEqual((bad["what"], bad["ok"]), ("Asana: not usable", False))
+        self.assertIn("mcp__claudeai_asana__create_task", bad["note"], "says what its tools are called")
+        init["mcp_servers"][0]["status"] = "pending"
+        init["tools"] = []
+        self.assertIn("status: pending", self.m.server_steps(init, watch=["claude.ai Asana"])[0]["note"])
 
 
 if __name__ == "__main__":

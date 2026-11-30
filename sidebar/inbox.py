@@ -293,6 +293,10 @@ section.
 - move: move the task (task) to the section "section" of their own task list.
 - complete: mark the task (task) complete.
 
+Your {tracker} tools may not be listed yet: look them up with ToolSearch \
+(search for "{tracker}"; it waits for a connector still connecting) before \
+deciding you have none.
+
 If a section does not exist, do not create it: leave that change undone \
 (ok: false, with a note). Return one result per change, by its id: ok, \
 task_url (the task's URL; for create, the new or existing task), and a note \
@@ -974,6 +978,16 @@ def tool_prefix(server):
     return r
 
 
+def tool_prefixes(server):
+    """Every tool-name prefix this server may have: claude.ai connectors are
+    named "claude.ai Asana" and their tools mcp__claude_ai_Asana__..., or in
+    some versions mcp__Asana__..."""
+    out = [tool_prefix(server)]
+    if server.startswith("claude.ai "):
+        out.append(tool_prefix(server[len("claude.ai "):]))
+    return list(dict.fromkeys(out))
+
+
 def parse_mcp_list(text):
     """Server names from `claude mcp list` ("name: target - status")."""
     names = []
@@ -1004,8 +1018,8 @@ def permission_args(servers):
     deny anything whose name says it writes (deny beats allow)."""
     allow = ["Bash(%s)" % c for c in GH_READ]
     for s in servers:
-        p = tool_prefix(s)
-        allow += ["mcp__%s__*%s*" % (p, w) for w in READ_WORDS]
+        for p in tool_prefixes(s):
+            allow += ["mcp__%s__*%s*" % (p, w) for w in READ_WORDS]
     deny = ["mcp__*__*%s*" % w for w in WRITE_WORDS]
     # No Read tool: it could open any file, and what a refresh reads (messages,
     # mail) is not to be trusted with that.
@@ -1153,7 +1167,7 @@ def describe_step(name, args, servers=()):
     if not m:
         return name
     prefix, tool = m.groups()
-    server = next((s_ for s_ in servers if tool_prefix(s_) == prefix), prefix)
+    server = next((s_ for s_ in servers if prefix in tool_prefixes(s_)), prefix)
     server = re.sub(r"^claude\.ai ", "", server)
     words = tool.replace("_", " ").replace("-", " ").strip()
     if words.lower().startswith(server.lower() + " "):          # asana_get_tasks -> get tasks
@@ -1163,7 +1177,32 @@ def describe_step(name, args, servers=()):
     return "%s: %s%s" % (server[:1].upper() + server[1:], words, (" (%s)" % str(key)[:60]) if key else "")
 
 
-def run_claude(args, key, timeout, servers=()):
+def server_steps(init, watch=()):
+    """Steps from Claude Code's start event: each server in watch (connected,
+    and how many tools; or why not), and any other server that is not
+    connected (needs sign-in, failed)."""
+    out = []
+    servers = [x for x in init.get("mcp_servers") or [] if isinstance(x, dict)]
+    tools = [t for t in init.get("tools") or [] if isinstance(t, str)]
+    for x in servers:
+        name, status = str(x.get("name", "")), str(x.get("status", ""))
+        short = re.sub(r"^claude\.ai ", "", name)
+        if name in watch:
+            mine = [t for t in tools if any(t.startswith("mcp__%s__" % p) for p in tool_prefixes(name))]
+            if mine:
+                out.append({"what": "%s: %s, %d tools" % (short, status or "connected", len(mine)), "ok": True})
+            else:
+                like = [t for t in tools if short.lower().replace(" ", "_") in t.lower()][:2]
+                why = ("status: %s" % status) if status and status != "connected" else (
+                    "its tools are named like %s" % ", ".join(like) if like else "no tools from it")
+                out.append({"what": "%s: not usable" % short, "ok": False, "note": why})
+        elif status and status not in ("connected", "disabled"):
+            out.append({"what": "%s: %s" % (short, status.replace("-", " ")), "ok": False,
+                        "note": "sign in with /mcp in Claude Code" if "auth" in status else ""})
+    return out
+
+
+def run_claude(args, key, timeout, servers=(), watch=()):
     """Run `claude -p` (stream-json), noting each step it takes in the state
     file key, so you can watch it (v in the inbox). Returns (result, error)."""
     at = args.index("-p") + 1 if "-p" in args else len(args)
@@ -1199,6 +1238,12 @@ def run_claude(args, key, timeout, servers=()):
             if not isinstance(ev, dict):            # only events are objects; skip anything else
                 continue
             kind = ev.get("type")
+            if kind == "system" and ev.get("subtype") == "init":
+                for stp in server_steps(ev, watch):
+                    stp["t"] = int(time.time() - t0)
+                    steps.append(stp)
+                note()
+                continue
             if kind == "stream_event":
                 # The final answer is written as it streams: count the items so far.
                 se = ev.get("event") if isinstance(ev.get("event"), dict) else {}
@@ -1521,11 +1566,10 @@ def tracker_server(servers, cfg=None):
 def sync_permission_args(server):
     """Only the tracker's tools, none of the built-in ones, and nothing that
     deletes, comments or messages (deny beats allow)."""
-    p = tool_prefix(server)
     # ToolSearch only: the tracker's tools may be deferred (many connectors).
-    return (["--permission-mode", "dontAsk", "--tools", "ToolSearch",
-             "--allowedTools", "mcp__%s__*" % p, "ToolSearch",
-             "--disallowedTools"] + ["mcp__%s__*%s*" % (p, w) for w in SYNC_DENY])
+    return (["--permission-mode", "dontAsk", "--tools", "ToolSearch", "--allowedTools"] +
+            ["mcp__%s__*" % p for p in tool_prefixes(server)] + ["ToolSearch", "--disallowedTools"] +
+            ["mcp__*__*%s*" % w for w in SYNC_DENY])
 
 
 def sync_prompt(changes, now=None):
@@ -1549,7 +1593,7 @@ def run_sync(changes, auto_=False):
     args = cmd + ["-p", "--model", cfg["model"], "--no-session-persistence",
                   "--settings", '{"disableAllHooks": true}', "--json-schema", json.dumps(SYNC_SCHEMA)]
     args += sync_permission_args(server) + ["--", sync_prompt(changes)]
-    data, err = run_claude(args, "syncstat", SYNC_TIMEOUT, [server])
+    data, err = run_claude(args, "syncstat", SYNC_TIMEOUT, [server], watch=[server])
     if err:
         record_sync(changes, [], auto_, err)
         return "the sync: " + err
