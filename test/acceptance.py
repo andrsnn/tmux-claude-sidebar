@@ -1509,15 +1509,47 @@ def inbox_checks(c, W):
         c.send("\x1b")
         time.sleep(0.4)
 
-        # Work on it: a new Claude window, started on the item.
+        # w: a Claude window for the item; again: back to it; closed: resumed.
+        def w_on_vendor():
+            c.buf = b""
+            c.prefix("I")
+            wait(lambda: b"Inbox" in c.buf, 4)
+            c.send("/")
+            c.send("Call the vendor")
+            c.send("\r")
+            time.sleep(0.5)
+            c.send("w")
+        c.send("\x1b")
+        time.sleep(0.4)
         before_w = set(windows())
-        c.send("w")
+        w_on_vendor()
         check("inbox: w opens a Claude window on the item",
               wait(lambda: len(set(windows()) - before_w) == 1 and os.path.exists(os.path.join(stub, "work-args")), 4))
-        check("inbox: ...with the item in its first prompt",
-              "Help me with this item from my inbox" in open(os.path.join(stub, "work-args")).read())
+        args1 = open(os.path.join(stub, "work-args")).read().split("\n")
+        check("inbox: ...with the item in its first prompt, and a session of its own",
+              "Help me with this item from my inbox" in "\n".join(args1) and "--session-id" in args1)
+        sid = args1[args1.index("--session-id") + 1]
+        win = (set(windows()) - before_w).pop()
+        check("inbox: ...and you are taken there", wait(lambda: current_window() == win, 3))
+        tmux("select-window", "-t", cur)
+        w_on_vendor()
+        check("inbox: w again goes back to that window (no second one)",
+              wait(lambda: current_window() == win, 3) and set(windows()) - before_w == {win}, str(windows()))
+        tmux("kill-window", "-t", win)
+        tmux("select-window", "-t", cur)
+        cfg_dir = tmux_env().get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+        tr_dir = os.path.join(cfg_dir, "projects", "-tcs-test")
+        os.makedirs(tr_dir, exist_ok=True)
+        open(os.path.join(tr_dir, sid + ".jsonl"), "w").close()      # Claude kept the session
+        os.remove(os.path.join(stub, "work-args"))
+        w_on_vendor()
+        check("inbox: after you closed it, w resumes that session where it left off",
+              wait(lambda: os.path.exists(os.path.join(stub, "work-args"))
+                   and open(os.path.join(stub, "work-args")).read().split("\n")[:2] == ["--resume", sid], 4),
+              open(os.path.join(stub, "work-args")).read()[:200] if os.path.exists(os.path.join(stub, "work-args")) else "")
         for new in set(windows()) - before_w:
             tmux("kill-window", "-t", new, check=False)
+        os.remove(os.path.join(tr_dir, sid + ".jsonl"))
         tmux("select-window", "-t", cur)
 
         # Refresh from the popup, and stop it; your list is not touched.

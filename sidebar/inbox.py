@@ -1467,24 +1467,59 @@ def tomorrow_morning(now=None):
     return int(d.replace(hour=9, minute=0, second=0, microsecond=0).timestamp())
 
 
+def session_exists(sid):
+    """Whether Claude Code has a transcript for this session (so --resume works)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    return bool(sid) and bool(__import__("glob").glob(os.path.join(base, "projects", "*", sid + ".jsonl")))
+
+
+def claude_window(item_id, prefs=None):
+    """The window of this item's Claude session, if it is still open."""
+    w = (prefs if prefs is not None else load("prefs", {})).get(item_id, {}).get("claude_window", "")
+    if not w.startswith("@"):
+        return ""
+    return w if tmux("display", "-p", "-t", w, "#{@claude_inbox_item}") == item_id else ""
+
+
 def work_on(item, directory, client):
-    """A new Claude Code window, started on this item."""
-    exe = shutil.which("claude") or "claude"
-    links = "".join("%s: %s\n" % (n, item[k]) for n, k in (("Task", "task_url"), ("Also", "also_url"))
-                    if str(item.get(k, "")).startswith("http"))
-    prompt = ("Help me with this item from my inbox.\n%s\n%s%s%s%s\n"
-              "Start by looking at it (open the link with your tools) and tell me in a few "
-              "bullets what is needed from me." % (
-                  item.get("title", ""), links,
-                  ("Link: %s\n" % item["url"]) if item.get("url") else "",
-                  ("From: %s\n" % item["who"]) if item.get("who") else "",
-                  ("Why it matters: %s" % item["why"]) if item.get("why") else ""))
-    d = directory if directory and os.path.isdir(directory) else HOME
-    win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-c", d,
-               "%s %s" % (shlex.quote(exe), shlex.quote(prompt)))
+    """A Claude Code window for this item: its window if it is still open,
+    else its session resumed where it left off, else a new one started on
+    the item. Returns (what happened, window)."""
+    k = item["id"]
+    p = load("prefs", {}).get(k, {})
+    goto = lambda w: tmux(*(["switch-client"] + (["-c", client] if client else []) + ["-t", w]))
+    win = claude_window(k)
     if win:
-        tmux(*(["switch-client"] + (["-c", client] if client else []) + ["-t", win]))
-    return win
+        tr = tmux("display", "-p", "-t", win, "#{@claude_transcript}")
+        if tr.endswith(".jsonl"):                      # after a /clear it is a new session
+            set_pref(k, claude_session=os.path.basename(tr)[:-len(".jsonl")])
+        goto(win)
+        return "went to", win
+    exe = shutil.which("claude") or "claude"
+    sid = p.get("claude_session", "")
+    d = p.get("claude_dir") if p.get("claude_dir") and os.path.isdir(p["claude_dir"]) else (
+        directory if directory and os.path.isdir(directory) else HOME)
+    if session_exists(sid):
+        how, cmd = "resumed", "%s --resume %s" % (shlex.quote(exe), shlex.quote(sid))
+    else:
+        links = "".join("%s: %s\n" % (n, item[f]) for n, f in (("Task", "task_url"), ("Also", "also_url"))
+                        if str(item.get(f, "")).startswith("http"))
+        prompt = ("Help me with this item from my inbox.\n%s\n%s%s%s%s\n"
+                  "Start by looking at it (open the link with your tools) and tell me in a few "
+                  "bullets what is needed from me." % (
+                      item.get("title", ""), links,
+                      ("Link: %s\n" % item["url"]) if item.get("url") else "",
+                      ("From: %s\n" % item["who"]) if item.get("who") else "",
+                      ("Why it matters: %s" % item["why"]) if item.get("why") else ""))
+        sid = str(__import__("uuid").uuid4())
+        how, cmd = "started", "%s --session-id %s %s" % (shlex.quote(exe), sid, shlex.quote(prompt))
+    win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-c", d, cmd)
+    if not win:
+        return "could not start", ""
+    tmux("set-option", "-w", "-t", win, "@claude_inbox_item", k)
+    set_pref(k, claude_window=win, claude_session=sid, claude_dir=d)
+    goto(win)
+    return how, win
 
 
 def open_url(url):
@@ -1822,9 +1857,15 @@ def ui(stdscr, args):
             if rows and not rows[sel].get("header"):
                 it = rows[sel]
                 put(dy + 1, 1, clip(it.get("title", ""), w - 4), bold)
+                cw = prefs.get(it["id"], {})
+                claude = ""
+                if cw.get("claude_window") and claude_window(it["id"], prefs):
+                    claude = "Claude: open (w goes there)"
+                elif cw.get("claude_session"):
+                    claude = "Claude: w resumes where it left off"
                 meta = " · ".join(dict.fromkeys(filter(None, [
                     it.get("kind", "") or src_label(it["source"], tname).lower(),
-                    it.get("group", ""), it.get("who", ""), it.get("url", "")])))
+                    it.get("group", ""), it.get("who", ""), it.get("url", ""), claude])))
                 put(dy + 2, 1, clip(meta, w - 4), dim)
                 why = it.get("why", "")
                 if it.get("by_you"):
@@ -1880,11 +1921,11 @@ def ui(stdscr, args):
         elif mode == "sync":
             keys = "j/k choose  space skip  n never sync this one  ↵ make the checked changes  Esc back"
         elif view == "To do":
-            keys = "↵ open  L linked  w work on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
+            keys = "↵ open  L linked  w Claude on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  u undo"
         elif view == "New":
-            keys = "↵ open  a add to to-do  x not relevant  d done  w work on it  1-4 priority  s snooze  u undo"
+            keys = "↵ open  a add to to-do  x not relevant  d done  w Claude on it  1-4 priority  s snooze  u undo"
         else:
-            keys = "↵ open  a add to to-do  w work on it  d done  x not relevant  1-4 priority  Tab views  u undo"
+            keys = "↵ open  a add to to-do  w Claude on it  d done  x not relevant  1-4 priority  Tab views  u undo"
         put(h - 1, 1, keys, dim)
         stdscr.refresh()
 
@@ -2020,8 +2061,10 @@ def ui(stdscr, args):
             else:
                 msg = "Nothing linked to this one."
         elif k == "w":
-            work_on(it, args.dir, args.client)
-            return
+            how, win = work_on(it, args.dir, args.client)
+            if win:
+                return
+            msg = "Could not start Claude Code."
         else:
             if it.get("task_id"):            # part of a task: what you do, you do to the task
                 it = next((r for r in todo + new if r["id"] == it["task_id"]), it)
