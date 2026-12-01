@@ -122,7 +122,11 @@ ITEMS_SCHEMA = {
             "properties": {"source": {"type": "string", "enum": list(FETCHED)},
                            "ok": {"type": "boolean"}, "note": {"type": "string"}},
             "required": ["source", "ok"]}},
-        "my_sections": {"type": "array", "items": {"type": "string"}}},
+        "my_sections": {"type": "array", "items": {"type": "string"}},
+        "task_links": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "task_url": {"type": "string"}},
+            "required": ["id", "task_url"]}}},
     "required": ["items", "sources"]}
 
 SYNC_SCHEMA = {
@@ -284,7 +288,7 @@ TASK_FIELDS = """- section (tasks only): the section of the user's own task list
 docs), so the same thing is not listed twice.
 - task_url (everything else): if a task in {tracker} already covers this \
 exact thing (it links to it, or is clearly the same work), that task's URL.
-Also return "my_sections": the sections of the user's own task list \
+{unlinked}Also return "my_sections": the sections of the user's own task list \
 ({tasklist}), in order, even empty ones, with their names exactly as the \
 tracker's tool gives them (e.g. its list-sections tool). Never guess a \
 section; if you could not read them, return an empty list.
@@ -1562,7 +1566,21 @@ def refresh_prompt(now=None):
     return REFRESH_PROMPT.format(
         now=when, rules=r, dismissed=d, previous=p, working=working, themes=themes,
         task_source=TASK_SOURCE.format(tracker=t, keep=keep, tasklist=tasklist(cfg)) if t else "",
-        task_fields=TASK_FIELDS.format(tracker=t, tasklist=tasklist(cfg)) if t else "")
+        task_fields=TASK_FIELDS.format(tracker=t, tasklist=tasklist(cfg), unlinked=unlinked_text(t)) if t else "")
+
+
+def unlinked_text(t):
+    """The to-dos on your list without a task yet, for a refresh to look up."""
+    todo, _, _, prefs, _ = current()
+    rows = [x for x in todo if x["source"] != "task" and not x.get("task_url")
+            and not prefs.get(x["id"], {}).get("no_sync")][:30]
+    if not rows:
+        return ""
+    head = ("On their to-do list without %s %s task linked yet. Look each up once "
+            "(search its link, the text \"Inbox id: <id>\", or its title) and, only when "
+            "it is clearly the same thing, return it in \"task_links\" as id and task_url:\n" % (article(t), t))
+    return head + "".join("  - %s | %s | %s\n" % (x["id"], x.get("title", "")[:80], x.get("url", ""))
+                          for x in rows)
 
 
 def working_on(limit=12):
@@ -1604,6 +1622,9 @@ def run_refresh():
     sources = [s for s in data.get("sources", []) if isinstance(s, dict) and s.get("source") in FETCHED]
     sections = data.get("my_sections")
     merge_refresh(items, sources, sections=sections if isinstance(sections, list) else None)
+    for x in data.get("task_links") or []:                # links a refresh found again
+        if isinstance(x, dict) and x.get("id") and not load("prefs", {}).get(x["id"], {}).get("task_url"):
+            link_item(str(x["id"]), str(x.get("task_url", "")))
     return ""
 
 

@@ -174,6 +174,11 @@ From the top:
       projects (yours, and the unassigned ones at low priority), what is
       due within a week or was just assigned to you, and what is about a
       PR or thread in the list. The rest of the backlog stays out.
+    - **A refresh relinks**: to-dos on your list with no task linked are
+      looked up in the tracker (by their link, the "Inbox id" a sync puts
+      in each task, or the title) and linked when it is clearly the same
+      thing; a link you or a sync made is never replaced. Links a refresh
+      found stay, even if a later one leaves them out.
     - **One row per thing**: a PR or thread a task links to is shown as
       that task, with the urgency, state and person of what it is about
       (`L` opens the PR or thread; it also stays in its own tab, so your

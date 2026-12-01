@@ -804,6 +804,45 @@ class Inbox(unittest.TestCase):
         self.m.merge_refresh([item("mail:1", "email", "P2", "Contract")], ok, now=now + 3 * 86400)
         self.assertNotIn("pr:1", {i["id"] for i in self.m.load("items", {})["items"]}, "...for 2 days")
 
+    def test_a_refresh_relinks_your_to_dos(self):
+        """To-dos without a task are looked up; what is found is linked, what
+        you linked already is not touched."""
+        M = self.m.MARK
+        self.m.save("items", {"items": [item("pr:1", "pr", "P2", "A PR", url="https://example.com/pr/1"),
+                                        item("pr:2", "pr", "P2", "B PR", url="https://example.com/pr/2")],
+                              "sources": []})
+        self.m.save("order", [M + "Today", "pr:1", "pr:2"])
+        self.m.set_pref("pr:2", task_url="https://t.example.com/keep")
+        mine = self.m.add_mine("Write the runbook")
+        p = self.m.refresh_prompt()
+        self.assertIn("without an Asana task linked yet", p)
+        self.assertIn("pr:1 | A PR", p)
+        self.assertIn(mine, p)
+        self.assertNotIn("pr:2 | B PR", p, "already linked")
+        result = {"items": [item("pr:1", "pr", "P2", "A PR"), item("pr:2", "pr", "P2", "B PR")],
+                  "sources": [{"source": "pr", "ok": True}],
+                  "task_links": [{"id": "pr:1", "task_url": "https://t.example.com/1"},
+                                 {"id": mine, "task_url": "https://t.example.com/2"},
+                                 {"id": "pr:2", "task_url": "https://t.example.com/other"},
+                                 {"id": "nope", "task_url": "https://t.example.com/3"}]}
+        bin_ = os.path.join(self.home, "bin5")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "claude"), "w") as f:
+            f.write("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\n" % json.dumps({"type": "result", "structured_output": result}))
+        os.chmod(os.path.join(bin_, "claude"), 0o755)
+        self.m.save("servers", {"at": time.time(), "names": []})
+        old = os.environ["PATH"]
+        os.environ["PATH"] = bin_ + os.pathsep + old
+        try:
+            self.assertEqual(self.m.run_refresh(), "")
+        finally:
+            os.environ["PATH"] = old
+        prefs = self.m.load("prefs", {})
+        self.assertEqual(prefs["pr:1"]["task_url"], "https://t.example.com/1")
+        self.assertEqual(prefs[mine]["task_url"], "https://t.example.com/2")
+        self.assertEqual(prefs["pr:2"]["task_url"], "https://t.example.com/keep", "yours is not replaced")
+        self.assertNotIn("nope", prefs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
