@@ -767,14 +767,17 @@ class Inbox(unittest.TestCase):
         secret = self.m.add_mine("Renew my passport", internal=True)
         self.m.set_pref("https://t.example.com/1", status="done")
         task = self.m.agent_sync_prompt()
-        self.assertIn("Sync my inbox's to-do list with Asana", task)
-        self.assertIn("wait for my OK", task)
-        self.assertIn("never delete anything", task)
+        self.assertIn("Help me keep my inbox's to-do list and Asana in step", task)
+        self.assertIn("change it only when I say so", task)
+        self.assertIn("Never delete anything there", task)
         self.assertIn("link <id> <task-url>", task)
+        self.assertIn("I may have made the task myself and lost track of it", task)
+        for cmd in ("unlink <id>", "rename <id>", "move <id>", "done <id>", " add ", " export"):
+            self.assertIn(cmd, task)
         self.assertIn('"id": "slack:9"', task)
         self.assertIn('"task": "https://t.example.com/2"', task, "a task already linked says so")
         self.assertNotIn("Renew my passport", task, "internal to-dos never go to the tracker")
-        self.assertIn("https://t.example.com/1", task.split("Done (JSON):")[1], "done ones to complete")
+        self.assertIn("https://t.example.com/1", task.split("Done here (JSON):")[1], "done ones to complete")
         self.assertIn("My sections here: Today, Later", task)
         # What the window records.
         self.assertEqual(self.m.link_item("slack:9", "https://t.example.com/60", "Today"), "")
@@ -842,6 +845,29 @@ class Inbox(unittest.TestCase):
         self.assertEqual(prefs[mine]["task_url"], "https://t.example.com/2")
         self.assertEqual(prefs["pr:2"]["task_url"], "https://t.example.com/keep", "yours is not replaced")
         self.assertNotIn("nope", prefs)
+
+    def test_the_sync_window_keeps_the_inbox_in_step(self):
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Today", "slack:9", M + "Later"])
+        mine = self.m.add_mine("remove long lived github tokens")
+        self.assertEqual(self.m.edit_item(mine, title="Remove long-lived GitHub tokens"), "")
+        self.assertEqual(next(i["title"] for i in self.m.load("manual", []) if i["id"] == mine),
+                         "Remove long-lived GitHub tokens")
+        self.assertEqual(self.m.edit_item("slack:9", title="Check the alerts"), "")
+        self.assertEqual(next(i for i in self.m.current()[0] if i["id"] == "slack:9")["title"], "Check the alerts",
+                         "a title set here beats a refresh's")
+        self.assertEqual(self.m.edit_item("slack:9", section="later"), "")
+        self.assertEqual(self.m.section_of(self.m.load("order", []), "slack:9"), "Later")
+        self.assertIn("no section", self.m.edit_item("slack:9", section="Someday"))
+        self.m.link_item(mine, "https://t.example.com/77")
+        self.assertEqual(self.m.edit_item(mine, unlink=True), "")
+        self.assertNotIn("task_url", self.m.load("prefs", {}).get(mine, {}))
+        self.assertEqual(self.m.edit_item(mine, done=True), "")
+        self.assertEqual(self.m.load("prefs", {})[mine]["status"], "done")
+        data = json.loads(self.m.export_list())
+        self.assertEqual(data["sections"], ["Today", "Later"])
+        self.assertIn("slack:9", [r["id"] for r in data["todo"]])
 
 
 if __name__ == "__main__":

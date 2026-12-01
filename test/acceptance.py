@@ -1690,25 +1690,27 @@ def inbox_checks(c, W):
               and jl("settings.json", {}).get("sections") == ["Doing", "Waiting", "Later"], str(order()))
         c.send("\x1b")
         time.sleep(0.3)
-        calls_before = open(log).read().count("CALL")
-        c.send("S")
-        check("inbox: S shows what a sync changes in Asana, before anything is done",
-              wait(lambda: b"Sync to Asana" in c.buf and b"Create" in c.buf, 3), c.buf[-400:])
-        time.sleep(0.5)
-        check("inbox: ...and nothing runs until you press Enter", open(log).read().count("CALL") == calls_before)
         wa = os.path.join(stub, "work-args")
         if os.path.exists(wa):
             os.remove(wa)
         before_sync = set(windows())
-        c.send("\r")
-        check("inbox: Enter opens a Claude window with the sync as its task",
+        c.send("S")
+        check("inbox: S opens a Claude window to sync with, talking it through",
               wait(lambda: os.path.exists(wa) and len(set(windows()) - before_sync) == 1, 5), str(windows()))
         sargs = open(wa).read().split("\n")
         stask = "\n".join(sargs)
-        check("inbox: ...it may run only inbox.py to record what it did, shows its plan first",
+        check("inbox: ...it may run only inbox.py to keep the inbox in step; Asana only when you say so",
               sargs[sargs.index("--allowedTools") + 1] == "Bash(python3 %s:*)" % py
-              and "Sync my inbox's to-do list with Asana" in stask and "wait for my OK" in stask
-              and "never delete anything" in stask and "Call the vendor" in stask, stask[:400])
+              and "Help me keep my inbox's to-do list and Asana in step" in stask
+              and "change it only when I say so" in stask and "Call the vendor" in stask, stask[:400])
+        sync_win = (set(windows()) - before_sync).pop()
+        tmux("select-window", "-t", cur)
+        c.buf = b""
+        c.prefix("I")
+        wait(lambda: b"Inbox" in c.buf, 4)
+        c.send("S")
+        check("inbox: S again goes back to that window",
+              wait(lambda: current_window() == sync_win, 3) and set(windows()) - before_sync == {sync_win})
         # What the window records here, as the task tells it to.
         r = subprocess.run(["python3", "-I", py, "link", mine_id, "https://example.com/asana/50", "--section", "Doing"],
                            env=env, capture_output=True, text=True)

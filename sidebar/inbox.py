@@ -531,6 +531,8 @@ def decorate(it, prefs):
         it["no_sync"] = True
     if p.get("theme") is not None:
         it["theme"] = p["theme"]             # yours ("" = none) beats a refresh's
+    if p.get("title"):
+        it["title"] = p["title"]             # renamed by you (or the sync window)
     return it
 
 
@@ -1915,37 +1917,46 @@ def claude_window(item_id, prefs=None):
     return w if tmux("display", "-p", "-t", w, "#{@claude_inbox_item}") == item_id else ""
 
 
-AGENT_SYNC_PROMPT = """Sync my inbox's to-do list with {tracker}.
+AGENT_SYNC_PROMPT = """Help me keep my inbox's to-do list and {tracker} in step. We'll do it \
+together, in this conversation.
 
-My to-do list (JSON below) is the truth for what I work on and in which \
-section of my own task list ({tasklist}) it belongs. Make {tracker} match it:
-- every to-do here needs a {tracker} task, assigned to me, in the same \
-section of {tasklist}. If a task for it already exists (same link, same \
-"Inbox id" in its description, or clearly the same work), use that one \
-instead of creating another. Put the link, the why and the line "Inbox \
-id: <id>" in the description of a task you create.
-- a task that is in another section there than here: move it.
-- each one under "done": complete its task.
-Use your {tracker} tools (look them up with ToolSearch if they are not \
-listed). Find the real sections of {tasklist} first: in Asana, the \
-sections of "My tasks" belong to my user task list, and a task is put in \
-one through its assignee_section. Never create a section, never delete \
-anything, never comment or message anyone.
+My inbox is a to-do list in sections of my own task list ({tasklist}), and \
+a pile of new things. It is the truth for what I am working on. Start by \
+looking at both sides and telling me, in a few short bullets, what is out \
+of step:
+- to-dos with no {tracker} task linked: search {tracker} for each (its \
+link, the text "Inbox id: <id>", or its title and meaning: I may have made \
+the task myself and lost track of it). Say which you found, and which have \
+none;
+- tasks in another section there than here, and done ones still open there.
+Then ask me what to do, and do what I say.
 
-First show me your plan in a few bullets and wait for my OK.
+{tracker}: change it only when I say so. Never delete anything there, \
+never comment or message anyone. Use your {tracker} tools (look them up with \
+ToolSearch if they are not listed). In Asana, the sections of "My tasks" \
+belong to my user task list, and a task goes into one through its \
+assignee_section. A task you create gets the link, the why and the line \
+"Inbox id: <id>" in its description.
 
-Then record every result in my inbox with these commands (you may run them):
-  {inbox} link <id> <task-url> --section "<section it is in now>"
-  {inbox} synced <id>          (a done one whose task you completed)
-  {inbox} sections "<A>, <B>, ..."   (my list's real sections, in order, if they differ from mine)
-Finish with a short summary of what you changed.
+My inbox: change it freely to keep it in step, with these commands (you may \
+run them; they print what they did):
+  {inbox} export                      (my list and new items, as JSON: ids, sections, links)
+  {inbox} link <id> <task-url> --section "<section there>"   (this to-do is that task)
+  {inbox} unlink <id>
+  {inbox} rename <id> "<title>"       (e.g. to match the task's title)
+  {inbox} move <id> "<section>"       (one of my sections)
+  {inbox} done <id>
+  {inbox} add "<title>" --section "<section>" --link <url>   (a task there missing here)
+  {inbox} synced <id>                 (a done one whose task you completed)
+  {inbox} sections "<A>, <B>, ..."    (my list's real sections, in order)
+Linking matters most; titles are up to me.
 
 My sections here: {sections}
-What looks out of sync (a starting point; check it):
+What looks out of step from here (a starting point only):
 {plan}
-To-do list (JSON):
+My to-do list now (JSON):
 {todo}
-Done (JSON):
+Done here (JSON):
 {done}
 """
 
@@ -1983,20 +1994,71 @@ def agent_sync_prompt(state=None):
         done=json.dumps(done, indent=1, ensure_ascii=False))
 
 
+SYNC_WINDOW = "__sync__"
+
+
 def agent_sync(client, state=None):
-    """Open a Claude window (your command) that syncs your list with the
-    tracker: it shows its plan, waits for your OK, and records what it did
-    here with inbox.py link / synced / sections. Returns the window."""
+    """S: a Claude window (your command) to sync your list and the tracker
+    with, talking it through: it says what is out of step, asks you, then
+    does it (the tracker only when you say so) and keeps the inbox in step
+    with inbox.py link / rename / move / done / ... Its window again if it
+    is still open. Returns the window."""
+    win = claude_window(SYNC_WINDOW, {SYNC_WINDOW: {"claude_window": load("settings", {}).get("sync_window", "")}})
+    if win:
+        tmux(*(["switch-client"] + (["-c", client] if client else []) + ["-t", win]))
+        return win
     exe = " ".join(shlex.quote(w) for w in (claude_cmd() or ["claude"]))
     me = "Bash(python3 %s:*)" % os.path.abspath(__file__)
     cmd = "%s --allowedTools %s -- %s" % (exe, shlex.quote(me), shlex.quote(agent_sync_prompt(state)))
     win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", "sync", "-c", HOME, cmd)
     if win:
+        tmux("set-option", "-w", "-t", win, "@claude_inbox_item", SYNC_WINDOW)
+        set_setting("sync_window", win)
         tmux(*(["switch-client"] + (["-c", client] if client else []) + ["-t", win]))
         hist = load("sync", [])
         hist.append({"at": int(time.time()), "agent": True, "window": win})
         save("sync", hist[-30:])
     return win
+
+
+def edit_item(item_id, title=None, section=None, done=False, unlink=False):
+    """What the sync window may change on the inbox side. Returns an error or ""."""
+    if item_id not in {i.get("id") for i in all_items()}:
+        return "no item %s" % item_id
+    if title is not None:
+        t = " ".join(title.split())[:300]
+        if not t:
+            return "empty title"
+        manual = load("manual", [])
+        mine = next((m for m in manual if m.get("id") == item_id), None)
+        if mine:
+            mine["title"] = t
+            save("manual", manual)
+        else:
+            set_pref(item_id, title=t)
+    if section is not None:
+        sec = next((x for x in sections_in(load("order", [])) if x.lower() == section.strip().lower()), None)
+        if not sec:
+            return "no section %s (yours: %s)" % (section, ", ".join(sections_in(load("order", []))) or "none")
+        place(item_id, sec)
+    if done:
+        set_pref(item_id, status="done")
+    if unlink:
+        set_pref(item_id, task_url=None, task_section=None, folded_into=None)
+    write_summary()
+    return ""
+
+
+def export_list():
+    """Your to-do list and New, as JSON, for the sync window."""
+    todo, new, _, prefs, order = current()
+    row = lambda i: {k: v for k, v in (
+        ("id", i["id"]), ("list", i["list"]), ("title", i.get("title", "")), ("source", i["source"]),
+        ("section", i.get("in_section") or ""), ("url", i.get("url", "")),
+        ("task", task_of(i, prefs) or i.get("task_url", "")), ("internal", bool(i.get("no_sync"))),
+        ("priority", i["priority"]), ("why", i.get("why", ""))) if v not in ("", None, False)}
+    return json.dumps({"sections": sections_in(order), "todo": [row(i) for i in todo],
+                       "new": [row(i) for i in new[:60]]}, indent=1, ensure_ascii=False)
 
 
 def link_item(item_id, url, section=""):
@@ -2700,7 +2762,10 @@ def ui(stdscr, args):
             mode, opt_sel = "options", 0
         elif k == "S":
             if tname:
-                mode, plan_sel, skipped = "sync", 0, set()
+                # Talk it through with Claude, in a window of its own (again if it is open).
+                if agent_sync(args.client):
+                    return
+                msg = "Could not open a Claude window."
             else:
                 msg = "No task tracker is set. Press t and say which one (Asana, Jira, ...)."
         elif k == "r":
@@ -2810,6 +2875,20 @@ def main():
     sub.add_parser("synced").add_argument("item")
     sub.add_parser("sections").add_argument("names")
     sub.add_parser("sync-task")
+    sub.add_parser("unlink").add_argument("item")
+    p = sub.add_parser("rename")
+    p.add_argument("item")
+    p.add_argument("title")
+    p = sub.add_parser("move")
+    p.add_argument("item")
+    p.add_argument("section")
+    sub.add_parser("done").add_argument("item")
+    p = sub.add_parser("add")
+    p.add_argument("title")
+    p.add_argument("--section", default="")
+    p.add_argument("--link", default="")
+    p.add_argument("--internal", action="store_true")
+    sub.add_parser("export")
     a = ap.parse_args()
     if a.cmd == "ui":
         os.environ.setdefault("ESCDELAY", "25")
@@ -2830,6 +2909,19 @@ def main():
         auto()
     elif a.cmd == "summary":
         write_summary()
+    elif a.cmd in ("unlink", "rename", "move", "done"):
+        err = edit_item(a.item, title=getattr(a, "title", None) if a.cmd == "rename" else None,
+                        section=a.section if a.cmd == "move" else None,
+                        done=a.cmd == "done", unlink=a.cmd == "unlink")
+        print(err or "%s: %s." % (a.cmd.capitalize(), a.item))
+        sys.exit(1 if err else 0)
+    elif a.cmd == "add":
+        k = add_mine(a.title, url=a.link if a.link.startswith("http") else "", section=a.section or None,
+                     internal=a.internal)
+        write_summary()
+        print("Added %s." % k)
+    elif a.cmd == "export":
+        print(export_list())
     elif a.cmd == "link":
         err = link_item(a.item, a.task_url, a.section)
         print(err or "Linked %s to %s%s." % (a.item, a.task_url, (" (%s)" % a.section) if a.section else ""))

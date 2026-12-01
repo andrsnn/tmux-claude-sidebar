@@ -185,18 +185,17 @@ From the top:
       reviews are all under PRs). If a refresh only guesses that a task
       covers something, they are linked but both stay: no second task is
       made, and a message from your manager is never hidden behind a task.
-    - **Out, only when you say so**: `S` shows what looks out of sync: `+`
-      to-dos without a task, `→` tasks in another section, `✓` what you
-      marked done (`Space` skips one, `n` never syncs it, `←`/`→` changes
-      its section). `Enter` opens a Claude window, started your way (`C`),
-      whose task is your list: it finds your tracker's real sections and
-      whether a task already exists, shows you its plan and waits for your
-      OK, never deletes, comments or messages anyone, and records what it
-      did back in the inbox (`inbox.py link`, `synced`, `sections`: the
-      only commands it may run), so both stay in step. You watch it and
-      can steer it like any Claude session.
-    - **Never by itself**: a sync only runs when you press `S` and then
-      `Enter`; refreshes (also automatic ones) only read. "Use Jira",
+    - **Sync by talking it through** (`S`): opens a Claude window, started
+      your way (`C`), with your list as context (`S` again goes back to
+      it). It looks at both sides first and tells you what is out of step,
+      including tasks that exist but are not linked (it searches the
+      tracker for them: one you made and lost track of, under another
+      title, say), then asks what to do. The tracker changes only when you
+      say so, never by deleting or messaging anyone. It keeps the inbox in
+      step itself, with `inbox.py link`, `unlink`, `rename`, `move`,
+      `done`, `add` and `sections` (the only commands it may run).
+    - **Never by itself**: a sync only happens in that window, when you
+      ask; refreshes (also automatic ones) only read. "Use Jira",
       "turn off Asana" and "put new to-dos in Up next" in the chat change
       the setup.
 
