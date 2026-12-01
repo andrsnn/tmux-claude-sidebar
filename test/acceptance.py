@@ -129,6 +129,11 @@ class Client:
         self.send("\x1b[<0;%d;%dM" % (x + 1, y + 1))
         self.send("\x1b[<0;%d;%dm" % (x + 1, y + 1))
 
+    def rclick(self, x, y):
+        """Right click at 0-based terminal cell (x, y)."""
+        self.send("\x1b[<2;%d;%dM" % (x + 1, y + 1))
+        self.send("\x1b[<2;%d;%dm" % (x + 1, y + 1))
+
     def close(self):
         self.alive = False
         try:
@@ -1426,7 +1431,7 @@ def inbox_checks(c, W):
     def open_inbox():
         c.buf = b""
         c.prefix("I")
-        wait(lambda: b"Inbox" in c.buf, 4)
+        wait(lambda: b"Inbox" in c.buf and b"Esc close" in c.buf, 4)   # drawn: it takes clicks
         time.sleep(0.3)
     try:
         check("inbox: sidebar shows the INBOX line before any refresh",
@@ -1485,6 +1490,45 @@ def inbox_checks(c, W):
         c.send("\x1b")
         c.send("\x1b")
         time.sleep(0.4)
+
+        # Mouse: right-click an item for its menu; mark it unread (and read).
+        cols, rows_ = map(int, tmux("list-clients", "-F", "#{client_width} #{client_height}").split()[:2])
+        # the popup: 92% x 85%, centred (tmux's own arithmetic); +1 for its border
+        pw, ph = cols * 92 // 100, rows_ * 85 // 100
+        ox, oy = (cols - 1) // 2 - pw // 2 + 1, (rows_ - 1) // 2 + ph // 2 - ph + 1
+        open_inbox()
+        c.buf = b""
+        c.rclick(ox + 30, oy + 4)               # the first item: the incident (P0)
+        check("inbox: right-click on an item opens its menu",
+              wait(lambda: b"Mark as unread" in c.buf and b"Snooze till tomorrow" in c.buf, 3), c.buf[-300:])
+        c.buf = b""
+        c.click(ox + 33, oy + 6)                # its first entry
+        check("inbox: ...Mark as unread makes it new again",
+              wait(lambda: "seen" not in prefs().get(INC, {}) and b"Marked as unread" in c.buf, 3), str(prefs()))
+        c.send("\x1b")
+        check("inbox: ...it stays new when you close the inbox, and the sidebar counts it",
+              wait(lambda: any("▤ INBOX" in l and "1 new · 4 in all" in l for l in sidebar_lines()), 4)
+              and "seen" not in prefs().get(INC, {}), "\n".join(sidebar_lines()))
+        open_inbox()
+        check("inbox: ...so the inbox opens on it", wait(lambda: b"New 1" in c.buf, 3), c.buf[-300:])
+        c.send("m")
+        check("inbox: m marks it read", wait(lambda: prefs().get(INC, {}).get("seen") is True, 3), str(prefs()))
+        c.buf = b""
+        c.click(ox + 3, oy + 1)                 # the "All" tab (it left New)
+        check("inbox: clicking a view's name shows it", wait(lambda: b"Elevated error rate" in c.buf, 3), c.buf[-300:])
+        c.rclick(ox + 30, oy + 4)
+        time.sleep(0.4)
+        c.send("m")                             # the menu's key for "Mark as unread"
+        check("inbox: a menu entry's key does it too", wait(lambda: "seen" not in prefs().get(INC, {}), 3), str(prefs()))
+        c.send("m")
+        c.send("\x1b")
+        time.sleep(0.4)
+        r = subprocess.run(["python3", "-I", py, "unread", "task:1"], env=env, capture_output=True, text=True)
+        check("inbox: inbox.py unread ID (for the thread) makes it new again",
+              r.returncode == 0 and "seen" not in prefs().get("task:1", {})
+              and wait(lambda: any("▤ INBOX" in l and "1 new" in l for l in sidebar_lines()), 4), r.stdout + r.stderr)
+        subprocess.run(["python3", "-I", py, "read", "task:1"], env=env)
+        check("inbox: ...and read ID marks it seen", prefs().get("task:1", {}).get("seen") is True, str(prefs()))
 
         # t: your inbox thread, a normal Claude session; again: back to it, about the item.
         if os.path.exists(wa):

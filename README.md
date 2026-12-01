@@ -108,7 +108,9 @@ From the top:
     and ranks what is about the same things higher.
   - **New**: a dot marks what you have not seen yet; once you close the
     inbox with it on screen, it is seen. The inbox opens on *New* when
-    there is something new, else on everything.
+    there is something new, else on everything. `m` (or right-click, *Mark
+    as unread*) makes an item new again, to come back to; `m` on a new one
+    marks it read.
   - **Themes**: related things share a theme, shown before the title, the
     same across sources ("Checkout · Elevated 5xx", "Session cache · ...");
     `g` groups the list by theme, the most urgent theme first.
@@ -118,15 +120,19 @@ From the top:
   - **Triage**: `x` not relevant, `d` handled, `s` snooze until tomorrow,
     `1`-`4` priority, `u` undoes; `Enter` opens the item's link; `Tab` moves
     through All, New, each source and each tracker project; `/` filters.
+  - **Mouse**: click an item to choose it, a view's name to show it; the
+    wheel scrolls. Right-click an item for its menu: mark unread or read,
+    open the link, talk it over, Claude on it, handled, not relevant,
+    snooze, priority.
   - **Talk it over** (`t`): your inbox thread, a normal Claude Code session
     started your way (`C`), kept going: `t` goes back to it, or resumes it
     if you closed it. With an item chosen, `t` puts "About: <item>" in its
     prompt for you to go on. There you decide what to do: put things into
     your task tracker, reply, look into something. It reads the list with
     `inbox.py export` and can mark things handled or not relevant, snooze
-    them and add rules (`inbox.py handled`, `dismiss`, `snooze`, `rule`,
-    the only commands it may run by itself); anything that changes your
-    tools it asks you first.
+    them, mark them unread and add rules (`inbox.py handled`, `dismiss`,
+    `snooze`, `unread`, `rule`, the only commands it may run by itself);
+    anything that changes your tools it asks you first.
   - **Claude on one item** (`w`): a Claude window started on that item,
     read only at first: it starts in plan mode, and its first prompt says
     not to send, post or change anything until you say so (Shift+Tab

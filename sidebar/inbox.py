@@ -10,6 +10,7 @@ triage, and a Claude thread to decide what to do about it.
     inbox.py list | export               the items (text, or JSON for the thread)
     inbox.py handled|dismiss ID          dealt with / not relevant (hidden from the list)
     inbox.py snooze ID [DAYS]            hidden until then
+    inbox.py read|unread ID              mark it seen / new again
     inbox.py rule SOURCE TEXT | rules | unrule N    what a refresh follows
 
 A refresh is one run of Claude Code (`claude -p`, your login and your MCP
@@ -213,6 +214,7 @@ Update it, as we go (you may run these):
   {inbox} handled <id>          (dealt with: off the list)
   {inbox} dismiss <id>          (not relevant to me)
   {inbox} snooze <id> [days]
+  {inbox} unread <id>           (new again; read <id> marks it seen)
   {inbox} rule <source> "<text>"   (a rule the next refresh follows; source: pr, slack,
                                     email, task, incident or all)
 
@@ -1213,6 +1215,15 @@ def ui(stdscr, args):
     tcolor = lambda t: curses.color_pair(20 + sum(map(ord, t)) % len(theme_fg)) | curses.A_BOLD
     dim, bold = curses.A_DIM, curses.A_BOLD
     stdscr.timeout(1000)       # redraw each second: a background refresh lands live
+    try:                       # clicks: left chooses, right opens a menu, the wheel scrolls
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
+        curses.mouseinterval(0)
+    except (curses.error, AttributeError):
+        pass
+    left = curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
+    right = curses.BUTTON3_PRESSED | curses.BUTTON3_CLICKED
+    wheel_up = getattr(curses, "BUTTON4_PRESSED", 0)
+    wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)
     sel = top = 0
     view = None
     mode = "table"             # table | filter | rules | steps | command
@@ -1221,6 +1232,9 @@ def ui(stdscr, args):
     step = 1                   # the way the selection last moved (it skips theme lines)
     undo = []                  # prefs before each change
     shown = set()              # on screen this time: seen once you close the inbox
+    unread = set()             # you marked these unread: they stay new
+    menu = None                # the right-click menu: {"id", "y", "x", "sel", "entries"}
+    tabs = []                  # (x from, x to, view) of the view names, for clicks
     first = True
     was_running = refreshing()
     asked = False              # you pressed r here: say when it lands
@@ -1231,6 +1245,16 @@ def ui(stdscr, args):
 
     def leave():
         mark_seen(shown)
+
+    def menu_for(it):
+        """The right-click menu: (label, the key it stands for)."""
+        ents = [("Mark as unread" if it["seen"] else "Mark as read", "m")]
+        if it.get("url") or str(it.get("id", "")).startswith("http"):
+            ents.append(("Open the link", "o"))
+        ents += [("Talk it over", "t"), ("Claude on it", "w"), ("Handled", "d"),
+                 ("Not relevant", "x"), ("Snooze till tomorrow", "s")]
+        ents += [("Priority P%d" % p, str(p + 1)) for p in range(4) if it["priority"] != "P%d" % p]
+        return ents
 
     while True:
         items, prefs = all_items(), load("prefs", {})
@@ -1313,11 +1337,13 @@ def ui(stdscr, args):
             if x0 < w - 12:
                 put(0, x0, clip(e, w - x0 - 3), pal["P0"])
         x = 1
+        tabs = []
         for n, (lab_, vrows) in enumerate(vs):
             lab = " %s %d " % (lab_, len(vrows))
             a = (curses.A_REVERSE | bold) if n == vi else (pal["accent"] if lab_ == "New" and vrows else dim)
             put(1, x, lab, a)
-            x += len(lab) + 1
+            tabs.append((x, x + cwidth_s(lab), lab_))
+            x += cwidth_s(lab) + 1
         if query:
             put(1, x + 1, "filter: " + query, pal["accent"])
         put(2, 1, "─" * (w - 3), dim)
@@ -1394,7 +1420,8 @@ def ui(stdscr, args):
                     put(y, 4, it["header"], tcolor(it["header"]) if it["header"] != "No theme" else dim)
                     put(y, 6 + cwidth_s(it["header"]), str(it["count"]), dim)
                     continue
-                shown.add(it["id"])
+                if it["id"] not in unread:
+                    shown.add(it["id"])
                 chosen = top + n == sel
                 base = curses.A_REVERSE if chosen else 0
                 if chosen:
@@ -1458,14 +1485,31 @@ def ui(stdscr, args):
             except curses.error:
                 pass
             put(h - 2, 1, clip("t talk it over   ↵ open   w Claude on it   x not relevant   d handled   "
-                               "s snooze   1-4 priority   u undo", w - 3), dim)
+                               "s snooze   m unread/read   1-4 priority   u undo", w - 3), dim)
         if mode == "steps":
             keys = "Esc back   r stop the refresh   C how the thread starts"
         elif mode == "rules":
             keys = "j/k choose   x forget it   Esc back   (add rules in the thread: t)"
+        elif menu:
+            keys = "j/k choose   ↵ or click does it   Esc closes the menu"
         else:
-            keys = "Tab views   / filter   g themes   n rules   v steps   r refresh   C command   Esc close"
+            keys = ("Tab views   / filter   g themes   n rules   v steps   r refresh   C command   "
+                    "right-click: menu   Esc close")
         put(h - 1, 1, clip(keys, w - 3), dim)
+        if menu and mode == "table":
+            ents = menu["entries"]
+            mw = min(w - 2, max(cwidth_s(lab) for lab, _ in ents) + 8)
+            mh = len(ents) + 2
+            my, mx = max(0, min(menu["y"], h - mh)), max(0, min(menu["x"], w - mw - 1))
+            menu["box"] = (my, mx, mh, mw)
+            edge = pal["accent"]
+            put(my, mx, "┌" + "─" * (mw - 2) + "┐", edge)
+            for n, (lab, key) in enumerate(ents):
+                line = " " + lab + " " * max(1, mw - 4 - cwidth_s(lab) - len(key)) + key + " "
+                put(my + 1 + n, mx, "│", edge)
+                put(my + 1 + n, mx + 1, line, curses.A_REVERSE if n == menu["sel"] else 0)
+                put(my + 1 + n, mx + mw - 1, "│", edge)
+            put(my + mh - 1, mx, "└" + "─" * (mw - 2) + "┘", edge)
         stdscr.refresh()
 
         try:
@@ -1475,6 +1519,49 @@ def ui(stdscr, args):
         except KeyboardInterrupt:
             leave()
             return
+        mouse = None
+        if k == curses.KEY_MOUSE:
+            try:
+                _, mx_, my_, _, bs = curses.getmouse()
+            except curses.error:
+                continue
+            mouse = (my_, mx_, bs)
+        if menu is not None:
+            ents = menu["entries"]
+            pick = None
+            if mouse:
+                my_, mx_, bs = mouse
+                by, bx, bh, bw = menu.get("box", (-9, -9, 0, 0))
+                if not bs & (left | right):
+                    continue                           # a release, a move
+                if by < my_ < by + bh - 1 and bx <= mx_ < bx + bw:
+                    pick = my_ - by - 1
+                else:
+                    menu = None                        # clicked outside: closed
+                    if not bs & right:
+                        continue                       # (a right-click elsewhere opens it there)
+            elif k in ("\x1b", "q", "\x03"):
+                menu = None
+                continue
+            elif k in (curses.KEY_UP, "k"):
+                menu["sel"] = (menu["sel"] - 1) % len(ents)
+                continue
+            elif k in (curses.KEY_DOWN, "j"):
+                menu["sel"] = (menu["sel"] + 1) % len(ents)
+                continue
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                pick = menu["sel"]
+            elif k in [key for _, key in ents]:
+                pick = [key for _, key in ents].index(k)
+            else:
+                continue
+            if menu is not None:
+                k, mid, menu, mouse = ents[pick][1], menu["id"], None, None
+                ids_ = [r.get("id") for r in rows]
+                if mid not in ids_:
+                    msg = "That one is no longer in this view."
+                    continue
+                sel = ids_.index(mid)                  # then do it, as if you pressed its key
         if mode in ("filter", "command"):
             if k in ("\x1b", "\x03", "\x07"):
                 mode, text = "table", ""
@@ -1513,6 +1600,27 @@ def ui(stdscr, args):
             elif k == "x" and rs:
                 del rs[max(0, min(rule_sel, len(rs) - 1))]
                 save("notes", rs)
+            continue
+        if mouse:
+            my_, mx_, bs = mouse
+            if not bs & (left | right | wheel_up | wheel_down):
+                continue                               # a release, a move
+            msg = ""
+            n = top + my_ - 4
+            if wheel_up and bs & wheel_up:
+                sel, step = sel - 3, -1
+            elif wheel_down and bs & wheel_down:
+                sel, step = sel + 3, 1
+            elif my_ == 1 and bs & left:
+                for x0, x1, lab in tabs:
+                    if x0 <= mx_ < x1:
+                        view, sel, top = lab, 0, 0
+            elif bs & (left | right) and 4 <= my_ < 4 + list_h and 0 <= n < len(rows) \
+                    and not rows[n].get("header"):
+                sel = n
+                if bs & right:
+                    menu = {"id": rows[n]["id"], "y": my_ + 1, "x": mx_, "sel": 0,
+                            "entries": menu_for(rows[n])}
             continue
         msg = ""
         it = rows[sel] if rows and not rows[sel].get("header") else None
@@ -1594,6 +1702,16 @@ def ui(stdscr, args):
             elif k == "s":
                 set_pref(it["id"], snooze_until=tomorrow_morning())
                 msg = "Snoozed until tomorrow 9:00."
+            elif k == "m":
+                if it["seen"]:
+                    set_pref(it["id"], seen=None)
+                    unread.add(it["id"])
+                    shown.discard(it["id"])
+                    msg = "Marked as unread: it stays new. (m marks it read)"
+                else:
+                    set_pref(it["id"], seen=True)
+                    unread.discard(it["id"])
+                    msg = "Marked as read."
             else:
                 changed = False
                 undo.pop()
@@ -1618,6 +1736,8 @@ def main():
     sub.add_parser("export")
     sub.add_parser("handled").add_argument("item")
     sub.add_parser("dismiss").add_argument("item")
+    sub.add_parser("read").add_argument("item")
+    sub.add_parser("unread").add_argument("item")
     p = sub.add_parser("snooze")
     p.add_argument("item")
     p.add_argument("days", nargs="?", type=float, default=0)
@@ -1661,6 +1781,12 @@ def main():
             set_pref(a.item, status="handled" if a.cmd == "handled" else "dismissed")
         write_summary()
         print("%s: %s." % ({"handled": "Handled", "dismiss": "Not relevant", "snooze": "Snoozed"}[a.cmd], a.item))
+    elif a.cmd in ("read", "unread"):
+        if a.item not in ids():
+            sys.exit("no item %s (inbox.py export lists them)" % a.item)
+        set_pref(a.item, seen=True if a.cmd == "read" else None)
+        write_summary()
+        print("%s: %s." % ("Read" if a.cmd == "read" else "Unread (new again)", a.item))
     elif a.cmd == "rule":
         src = add_rule(a.source, " ".join(a.text))
         print("Rule for %s: %s" % (src, " ".join(a.text)))
