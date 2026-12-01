@@ -32,10 +32,9 @@ From the top:
 - **`[× close N stale (1d+)]`**, under the list when any window's status has
   not changed for a day or more. Click it to close those windows (it asks
   first).
-- **▤ INBOX**: how many new things wait to be triaged and how long your
-  to-do list is (red when something urgent is on it), and `⇅N` when N
-  changes wait for a sync to your task tracker. `[↻]` refreshes, `[open]`
-  (or `Ctrl-b I`) opens it.
+- **▤ INBOX**: how many things you have not seen yet, and how many wait
+  in all (red when something urgent does). `[↻]` refreshes, `[open]` (or
+  `Ctrl-b I`) opens it.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
   you). Click a task to manage it, a run line to go to that window, or
@@ -89,127 +88,72 @@ From the top:
   all tmux sessions (from each session's transcript, so older prompts and
   resumed sessions are included). `Enter` goes to that window, `Tab` lists all
   prompts, `Esc` closes.
-- **Inbox** (`Ctrl-b I`): a single pane for what wants you, gathered by
+- **Inbox** (`Ctrl-b I`): one list of what waits on you, gathered by
   Claude Code from your MCP connectors (GitHub, Slack, email, Asana, an
-  incident tool, whatever you have connected; pull requests also through
-  `gh`). From Slack it takes the conversations you are part of and that wait
-  on you: DMs, @mentions, threads you started or replied in that have new
-  replies, channels where someone answered you, and your Slack to-dos
-  (saved for Later, reminders due, Slack List items assigned to you); not
-  what you already answered.
+  incident tool, Glean, whatever you have connected; pull requests also
+  through `gh`), and one Claude thread to decide what to do about it. It
+  keeps no to-do list of its own: that is what your task tracker is for.
 
-  ![The inbox popup with made-up items: the to-do list in the sections of an Asana task list (Recently assigned, Doing, Up next, Later), an incident pinned on top, marks for what a sync would create, tabs for To do, New and each source and Asana project, and the chosen item's details.](docs/inbox.png)
+  ![The inbox popup with made-up items: the New tab, each item with a dot because it has not been seen yet, its priority, source, theme before the title (Checkout, Session cache, Buckets, Plugins, Vendors), who, age and state; the chosen item's details below.](docs/inbox.png)
 
-  - **Two lists.** *To do* is yours: you order it (`J`/`K` move an item,
-    `T` puts it on top and pins it there). *New* is what refreshes find, to
-    triage: `a` adds to your to-do list, `x` marks it not relevant (for
-    good), `d` done. Claude never reorders your list; the one exception is
-    something urgent (P0, such as an incident you are on), which goes
-    straight onto your list just below what you pinned. When something is
-    resolved at the source (PR merged, message answered) it leaves the
-    lists; if a source could not be read, its items stay as they were.
-  - **Themes**: related things share a theme, shown before the title
-    ("Checkout · Elevated 5xx", "Session cache · Ship the session cache"):
-    a refresh names them, the same across sources, and reuses them; tell
-    the chat to change one ("the gateway PRs are part of Session cache").
-    `g` groups New and every tab by theme, the most urgent theme first.
+  - **What it gathers**: reviews requested from you (team and code owner
+    reviews at low priority), your own pull requests that need something;
+    the Slack conversations you are part of that wait on you (DMs,
+    @mentions, threads with new replies, channels where someone answered
+    you, and your Slack to-dos: saved for Later, reminders due, Slack List
+    items), not what you already answered; unread mail that needs you;
+    tasks that matter now (your list's sections for today and this week,
+    the current sprint, what was just assigned to you); incidents you are
+    on. A refresh also sees what you are working on in your Claude windows
+    and ranks what is about the same things higher.
+  - **New**: a dot marks what you have not seen yet; once you close the
+    inbox with it on screen, it is seen. The inbox opens on *New* when
+    there is something new, else on everything.
+  - **Themes**: related things share a theme, shown before the title, the
+    same across sources ("Checkout · Elevated 5xx", "Session cache · ...");
+    `g` groups the list by theme, the most urgent theme first.
 
-    ![New, grouped by theme with g: made-up items under Plugins, Sampling, Session cache, Vendors and Tokens, each theme with its count, the most urgent first.](docs/inbox-themes.png)
-  - **Add your own**: `+`, type it, then pick where it goes: a section of
-    your list (`1`-`9`, `Enter` for the usual one; `S` then syncs it to the
-    tracker as a task in that section) or `n` for New, off your list. `i`
-    there makes it internal: yours alone, never synced to the tracker
-    ("renew my passport"); `i` on your list switches it for any item
-    (marked `–`). The chat does it too ("add: write the runbook, to later",
-    "add: renew my passport, internal").
-  - **Views**: `Tab` moves through To do, New, each source and each Asana
-    project (a small Asana viewer). STATE starts with how it reaches you:
-    "your review" or "team review" (code owners), "yours", "@you", "@team",
-    "DM", "thread", "assigned". `Enter` opens the link, `w` opens a
-    Claude window on the item, read only at first: it starts in plan mode,
-    and its first prompt says not to send, post or change anything until
-    you say so (Shift+Tab leaves plan mode). Pressed again, `w` goes back
-    to that window; if you closed it, it resumes that Claude session where
-    it left off. `1`-`4` sets the priority, `s` snoozes until tomorrow, `/`
-    filters, `u` undoes.
-  - **Tell it what is relevant**: press `t` and type, e.g. "PRs that only
-    reach me through code owners aren't relevant, except the api repo",
-    "anything from my manager is urgent", "add the Asana project Security",
-    or "add: call the vendor tomorrow" for a to-do of your own. It keeps
-    rules per source (pull requests, Slack, email, Asana, incidents, or
-    everything), applies them to the lists now, and every refresh follows
-    them. `n` shows the rules, by source; `x` there drops one. By default a
-    review that reaches you only through a team (code owners) comes in as a
-    low-priority "team review".
-  - **It knows what you are working on**: a refresh also sees your Claude
-    Code windows (their names and last prompts) and ranks what is about the
-    same things higher; with a work search tool connected (Glean or
-    similar), it uses it to find what the other sources miss.
+    ![The list grouped by theme with g: made-up items under Checkout, Session cache, Buckets, Plugins and Vendors, each theme with its count.](docs/inbox-themes.png)
+
+  - **Triage**: `x` not relevant, `d` handled, `s` snooze until tomorrow,
+    `1`-`4` priority, `u` undoes; `Enter` opens the item's link; `Tab` moves
+    through All, New, each source and each tracker project; `/` filters.
+  - **Talk it over** (`t`): your inbox thread, a normal Claude Code session
+    started your way (`C`), kept going: `t` goes back to it, or resumes it
+    if you closed it. With an item chosen, `t` puts "About: <item>" in its
+    prompt for you to go on. There you decide what to do: put things into
+    your task tracker, reply, look into something. It reads the list with
+    `inbox.py export` and can mark things handled or not relevant, snooze
+    them and add rules (`inbox.py handled`, `dismiss`, `snooze`, `rule`,
+    the only commands it may run by itself); anything that changes your
+    tools it asks you first.
+  - **Claude on one item** (`w`): a Claude window started on that item,
+    read only at first: it starts in plan mode, and its first prompt says
+    not to send, post or change anything until you say so (Shift+Tab
+    leaves plan mode). `w` again goes back to it; closed, it resumes.
+  - **Rules**: tell the thread what is or is not relevant ("PRs that only
+    reach me through code owners aren't relevant, except the api repo")
+    and it adds a rule every refresh follows; `n` shows them by source,
+    `x` there forgets one.
   - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
-    (`r` again stops it). A refresh asks each source once, all at the same
-    time, keeps the 40 that matter most, and runs at low effort; most of
-    its time is Claude writing the list, about a second per item. It can also refresh by itself: tell it "refresh
-    every 30 minutes" (off by default).
-  - **Options** (`O`): your task tracker; your list's sections, in order,
-    named exactly as in the tracker (set this way, a refresh never replaces
-    them; empty takes them from the tracker again); where new to-dos go;
-    how Claude windows you open start; and the AI follow-up check (off
-    unless you turn it on). In the sync preview, `←`/`→` changes the
-    section a change goes to before you press `Enter`.
-  - **See what it is doing**: while a refresh or sync runs, the top line
-    shows the step it is on ("Slack: search messages (to:me)", "$ gh search
-    prs ...", "writing the list: 12 items so far"), and `v` lists every tool call of the last refresh and sync,
-    with what was refused and why. A login or approval prompt from another
-    app (1Password, Keychain, a browser) comes from the step running then.
-  - **Your task tracker, both ways** (Asana by default; Jira or anything
-    with an MCP connector; or none):
-    - **In**: your *To do* list takes the sections of your own task list
-      ("My tasks": e.g. Doing, Up next, Later); `J`/`K` move items across
-      them, and a task on your list that you move in the tracker moves here
-      too. A tracker is usually behind what you really work on (Slack and
-      pull requests), so it is a source, not the truth: only tasks that
-      matter now come in, as *New*, never straight onto your list. That is
-      every task in a section of your list about now or soon ("Today",
-      "This week", "Next week", "Doing"), the current sprint of your
-      projects (yours, and the unassigned ones at low priority), what is
-      due within a week or was just assigned to you, and what is about a
-      PR or thread in the list. The rest of the backlog stays out.
-    - **A refresh relinks**: to-dos on your list with no task linked are
-      looked up in the tracker (by their link, the "Inbox id" a sync puts
-      in each task, or the title) and linked when it is clearly the same
-      thing; a link you or a sync made is never replaced. Links a refresh
-      found stay, even if a later one leaves them out.
-    - **One row per thing**: a PR or thread a task links to is shown as
-      that task, with the urgency, state and person of what it is about
-      (`L` opens the PR or thread; it also stays in its own tab, so your
-      reviews are all under PRs). If a refresh only guesses that a task
-      covers something, they are linked but both stay: no second task is
-      made, and a message from your manager is never hidden behind a task.
-    - **Sync by talking it through** (`S`): opens a Claude window, started
-      your way (`C`), with your list as context (`S` again goes back to
-      it). It looks at both sides first and tells you what is out of step,
-      including tasks that exist but are not linked (it searches the
-      tracker for them: one you made and lost track of, under another
-      title, say), then asks what to do. The tracker changes only when you
-      say so, never by deleting or messaging anyone. It keeps the inbox in
-      step itself, with `inbox.py link`, `unlink`, `rename`, `move`,
-      `done`, `add` and `sections` (the only commands it may run).
-    - **Never by itself**: a sync only happens in that window, when you
-      ask; refreshes (also automatic ones) only read. "Use Jira",
-      "turn off Asana" and "put new to-dos in Up next" in the chat change
-      the setup.
-
-    ![The sync preview: four checked changes (create three tasks, complete one), what tools it may use, and that it only runs when you press Enter.](docs/inbox-sync.png)
-  - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
+    (`r` again stops it), or on a schedule if you ask for one
+    (`auto_refresh_minutes` in the settings). It asks each source once, all
+    at the same time, and runs at low effort; most of its time is Claude
+    writing the list, about a second per item.
+  - **See what it is doing**: while a refresh runs, the top line shows the
+    step it is on ("Slack: search messages (to:me)", "$ gh search prs
+    ..."), and `v` lists every tool call of the last refresh, refused ones
+    with why. A login or approval prompt from another app (1Password,
+    Keychain, a browser) comes from the step running then.
+  - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode,
+    started as the plain `claude` program (never your own wrapper). Only
     tools whose names say they read (get, list, search, read, fetch, find,
     query, view) and a few read-only `gh` commands are allowed; any tool
     whose name says it writes (post, send, create, update, delete, comment,
     react, draft, forward, label, ...) is denied, so it cannot send, post
     or change anything.
   - **Kept on this computer** in `~/.tmux/claude-sidebar-inbox/` (files only
-    you can read). Each refresh is one Claude run on Sonnet; each chat
-    message one small Haiku run. Uninstall removes the cached items and keeps
-    your rules, list order and own to-dos.
+    you can read). Uninstall removes the gathered items and keeps your rules.
 - **Scheduled tasks** (`Ctrl-b T`, or `[+ add]`): run a prompt or a skill on
   a schedule, like `/loop` but in your own tmux and repos. Examples:
   "wrap up the day" at `weekdays 5:30pm` running `/wrap-up`; "PRs rebased?"
@@ -364,14 +308,14 @@ config files (stow and similar) are edited in place and stay symlinks.
 
 ### How Claude Code is started
 
-Nothing in the sidebar starts Claude unless you ask: an inbox refresh,
-sync or chat when you press its key, a scheduled task you set up, the AI
-follow-up check if you turn it on. All of those run with nobody watching
+Nothing in the sidebar starts Claude unless you ask: an inbox refresh
+when you press `r` (or on the schedule you asked for), a scheduled task
+you set up, the AI follow-up check if you turn it on. All of those run with nobody watching
 the terminal, so they start the plain `claude` program. It never goes through a shell function or
 wrapper of yours, because one that asks for Touch ID or a password would
 then prompt over and over with nobody there.
 
-Claude windows you open from the inbox (`w`) can start your own way, e.g.
+Claude windows you open from the inbox (the thread, `t`, and `w`) can start your own way, e.g.
 your `claude` shell function that fetches credentials first: press `C` in
 the inbox and type it (empty goes back to plain `claude`). It is kept for
 the next tmux start, or set it in `~/.tmux.conf`:
