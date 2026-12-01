@@ -759,6 +759,51 @@ class Inbox(unittest.TestCase):
         self.assertEqual(self.m.settings()["new_section"], "This week")
         self.assertIn("from the tracker again", self.m.save_option("sections", "", secs))
 
+    def test_the_sync_window_task(self):
+        """S, Enter: a Claude window gets the list as its task and records what it did."""
+        self.tracker_setup()
+        M = self.m.MARK
+        self.m.save("order", [M + "Today", "slack:9", "https://t.example.com/2", M + "Later"])
+        secret = self.m.add_mine("Renew my passport", internal=True)
+        self.m.set_pref("https://t.example.com/1", status="done")
+        task = self.m.agent_sync_prompt()
+        self.assertIn("Sync my inbox's to-do list with Asana", task)
+        self.assertIn("wait for my OK", task)
+        self.assertIn("never delete anything", task)
+        self.assertIn("link <id> <task-url>", task)
+        self.assertIn('"id": "slack:9"', task)
+        self.assertIn('"task": "https://t.example.com/2"', task, "a task already linked says so")
+        self.assertNotIn("Renew my passport", task, "internal to-dos never go to the tracker")
+        self.assertIn("https://t.example.com/1", task.split("Done (JSON):")[1], "done ones to complete")
+        self.assertIn("My sections here: Today, Later", task)
+        # What the window records.
+        self.assertEqual(self.m.link_item("slack:9", "https://t.example.com/60", "Today"), "")
+        self.assertEqual(self.m.load("prefs", {})["slack:9"]["task_url"], "https://t.example.com/60")
+        self.assertIn("not a link", self.m.link_item("slack:9", "javascript:x"))
+        self.assertIn("no item", self.m.link_item("nope", "https://t.example.com/61"))
+        self.assertNotIn("slack:9", [c["item"] for c in self.m.sync_plan()])
+
+    def test_links_survive_a_refresh(self):
+        """A link found once stays; a to-do a refresh misses stays for 2 days."""
+        M = self.m.MARK
+        first = [item("mail:1", "email", "P2", "Contract", url="https://mail.example.com/1",
+                      task_url="https://t.example.com/9"),
+                 item("pr:1", "pr", "P2", "A PR", url="https://example.com/pr/1")]
+        ok = [{"source": "email", "ok": True}, {"source": "pr", "ok": True}]
+        self.m.save("items", {"items": [], "sources": []})
+        self.m.merge_refresh(first, ok)
+        self.m.save("order", [M + "Today", "pr:1"])
+        self.m.set_pref("pr:1", task_url="https://t.example.com/8")
+        now = time.time()
+        self.m.merge_refresh([item("mail:1", "email", "P2", "Contract")], ok, now=now)    # no links, no PR
+        stored = {i["id"]: i for i in self.m.load("items", {})["items"]}
+        self.assertEqual((stored["mail:1"]["url"], stored["mail:1"]["task_url"]),
+                         ("https://mail.example.com/1", "https://t.example.com/9"), "links stay")
+        self.assertIn("pr:1", stored, "a to-do the refresh missed stays")
+        self.assertIn("https://t.example.com/8", self.m.refresh_prompt(), "its task is asked for next time")
+        self.m.merge_refresh([item("mail:1", "email", "P2", "Contract")], ok, now=now + 3 * 86400)
+        self.assertNotIn("pr:1", {i["id"] for i in self.m.load("items", {})["items"]}, "...for 2 days")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

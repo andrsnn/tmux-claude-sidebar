@@ -180,15 +180,16 @@ From the top:
       reviews are all under PRs). If a refresh only guesses that a task
       covers something, they are linked but both stay: no second task is
       made, and a message from your manager is never hidden behind a task.
-    - **Out, only when you say so**: `S` shows what a sync would change in
-      the tracker: `+` create a task for each to-do item without one (in
-      the section you put it in), `→` move a task to the section you moved
-      it to, `✓` complete what you marked done. `Space` skips one, `n`
-      never syncs it, `Enter` makes the changes. Nothing is written before
-      that.
-    - **Careful writes**: a sync may use only that tracker's MCP tools (no
-      shell, no other connectors), never ones that delete, archive,
-      comment or message, and it searches first so nothing is made twice.
+    - **Out, only when you say so**: `S` shows what looks out of sync: `+`
+      to-dos without a task, `→` tasks in another section, `✓` what you
+      marked done (`Space` skips one, `n` never syncs it, `←`/`→` changes
+      its section). `Enter` opens a Claude window, started your way (`C`),
+      whose task is your list: it finds your tracker's real sections and
+      whether a task already exists, shows you its plan and waits for your
+      OK, never deletes, comments or messages anyone, and records what it
+      did back in the inbox (`inbox.py link`, `synced`, `sections`: the
+      only commands it may run), so both stay in step. You watch it and
+      can steer it like any Claude session.
     - **Never by itself**: a sync only runs when you press `S` and then
       `Enter`; refreshes (also automatic ones) only read. "Use Jira",
       "turn off Asana" and "put new to-dos in Up next" in the chat change

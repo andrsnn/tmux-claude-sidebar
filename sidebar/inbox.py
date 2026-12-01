@@ -130,8 +130,10 @@ SYNC_SCHEMA = {
     "properties": {"results": {"type": "array", "items": {
         "type": "object",
         "properties": {"id": {"type": "string"}, "ok": {"type": "boolean"},
-                       "task_url": {"type": "string"}, "note": {"type": "string"}},
-        "required": ["id", "ok"]}}},
+                       "task_url": {"type": "string"}, "note": {"type": "string"},
+                       "section_set": {"type": "boolean"}},
+        "required": ["id", "ok"]}},
+        "sections_reachable": {"type": "boolean"}},
     "required": ["results"]}
 
 CHAT_SCHEMA = {
@@ -250,7 +252,10 @@ pull requests the repository; for email the sender's domain.
 "unanswered"; do not repeat kind, and leave out what is not there (no \
 "no due date").
 - updated: ISO 8601 time of the last activity, if known.
-- url: a link to open it, if there is one.
+- url: a link that opens it, for every item: Gmail \
+https://mail.google.com/mail/u/0/#all/<thread id>; Slack the message's \
+permalink; GitHub the pull request's page; a task its own link (Asana: \
+https://app.asana.com/0/0/<task gid>); an incident its page.
 {task_fields}"""
 
 TASK_SOURCE = """- task: tasks in {tracker} that are not done and matter now. Look at both:
@@ -304,10 +309,24 @@ Your {tracker} tools may not be listed yet: look them up with ToolSearch \
 (search for "{tracker}"; it waits for a connector still connecting) before \
 deciding you have none.
 
-If a section does not exist, do not create it: leave that change undone \
-(ok: false, with a note). Return one result per change, by its id: ok, \
-task_url (the task's URL; for create, the new or existing task), and a note \
-of at most 12 words when something was not as expected.
+Sections of the user's own task list: in Asana, the sections of "My \
+tasks" belong to the user's task list (user_task_list), not to a project; \
+a task goes into one through its assignee_section (the section's gid), or \
+by adding it to that section. Read those sections first (the user task \
+list's sections), with the tools you have, before deciding one does not \
+exist. Never create a section.
+
+If you cannot put a task in the section with your tools, still make the \
+change you can: create the task (assigned to the user; it lands where the \
+tracker puts new tasks) with ok: true, section_set: false and a note; a \
+move you cannot make is ok: false with a note. Set "sections_reachable": \
+false if your tools cannot read or set the sections of the user's own task \
+list at all, true if they can.
+
+Return one result per change, by its id: ok, task_url (the task's URL; for \
+create, the new or existing task), section_set (whether it is in the \
+section asked for), and a note of at most 12 words when something was not \
+as expected.
 
 Changes (JSON):
 {changes}
@@ -793,8 +812,27 @@ def merge_refresh(new_items, sources, now=None, sections=None):
     ok = {s.get("source") for s in sources if s.get("ok")}
     kept = [i for i in old if i.get("source") not in ok]          # not read this time
     fresh_ids = {i["id"] for i in new_items}
-    items = new_items + [i for i in kept if i.get("id") not in fresh_ids]
     known = {i.get("id"): i for i in old}
+    order0, prefs0 = load("order", []), load("prefs", {})
+    for it in new_items:
+        # A link found once stays, if this refresh left it out.
+        o = known.get(it["id"], {})
+        for f in ("url", "task_url", "links"):
+            if not it.get(f) and o.get(f):
+                it[f] = o[f]
+    for o in old:
+        # On your to-do list but not in this refresh: kept for 2 days (a
+        # refresh can miss things), unless you marked it done.
+        k = o.get("id")
+        if (k in order0 and k not in fresh_ids and o.get("source") in ok
+                and prefs0.get(k, {}).get("status") != "done"):
+            o = dict(o)
+            o.setdefault("missing_since", int(now))
+            if now - o["missing_since"] < 2 * 86400:
+                kept.append(o)
+    for it in new_items:
+        it.pop("missing_since", None)
+    items = new_items + [i for i in kept if i.get("id") not in fresh_ids]
     save("items", {"refreshed_at": int(now), "items": items, "sources": sources})
     if tracker():
         mine = settings().get("sections") or []
@@ -1511,6 +1549,10 @@ def refresh_prompt(now=None):
     t = tracker(cfg)
     order = load("order", [])
     keep_ids = [i.get("id") for i in items if norm_source(i.get("source")) == "task" and i.get("id") in order]
+    # ...and the tasks your to-do items are linked to, so their links and sections stay known.
+    keep_ids += [u for u in dict.fromkeys(
+        (prefs.get(k, {}).get("task_url") or next((i.get("task_url") for i in items if i.get("id") == k), ""))
+        for k in order) if str(u).startswith("http") and u not in keep_ids]
     keep = ("  On their to-do list (always list these): %s\n" % ", ".join(keep_ids[:40])) if keep_ids else ""
     w = working_on()
     working = ("\nWhat they are working on right now, in their Claude Code windows (rank "
@@ -1852,6 +1894,101 @@ def claude_window(item_id, prefs=None):
     return w if tmux("display", "-p", "-t", w, "#{@claude_inbox_item}") == item_id else ""
 
 
+AGENT_SYNC_PROMPT = """Sync my inbox's to-do list with {tracker}.
+
+My to-do list (JSON below) is the truth for what I work on and in which \
+section of my own task list ({tasklist}) it belongs. Make {tracker} match it:
+- every to-do here needs a {tracker} task, assigned to me, in the same \
+section of {tasklist}. If a task for it already exists (same link, same \
+"Inbox id" in its description, or clearly the same work), use that one \
+instead of creating another. Put the link, the why and the line "Inbox \
+id: <id>" in the description of a task you create.
+- a task that is in another section there than here: move it.
+- each one under "done": complete its task.
+Use your {tracker} tools (look them up with ToolSearch if they are not \
+listed). Find the real sections of {tasklist} first: in Asana, the \
+sections of "My tasks" belong to my user task list, and a task is put in \
+one through its assignee_section. Never create a section, never delete \
+anything, never comment or message anyone.
+
+First show me your plan in a few bullets and wait for my OK.
+
+Then record every result in my inbox with these commands (you may run them):
+  {inbox} link <id> <task-url> --section "<section it is in now>"
+  {inbox} synced <id>          (a done one whose task you completed)
+  {inbox} sections "<A>, <B>, ..."   (my list's real sections, in order, if they differ from mine)
+Finish with a short summary of what you changed.
+
+My sections here: {sections}
+What looks out of sync (a starting point; check it):
+{plan}
+To-do list (JSON):
+{todo}
+Done (JSON):
+{done}
+"""
+
+
+def agent_sync_prompt(state=None):
+    """The task for a Claude window that syncs your list with the tracker."""
+    cfg = settings()
+    todo, _, items, prefs, order = state or current()
+    secs = sections_in(order)
+    rows = []
+    for it in todo:
+        if prefs.get(it["id"], {}).get("no_sync"):
+            continue                       # internal: never to the tracker
+        r = {"id": it["id"], "title": it.get("title", ""), "section": it.get("in_section") or ""}
+        for k_ in ("url", "why", "who"):
+            if it.get(k_):
+                r[k_] = it[k_]
+        t = task_of(it, prefs) or it.get("task_url", "")
+        if t and t != "created":
+            r["task"] = t
+        if it["source"] == "task" and it.get("section"):
+            r["section_in_tracker"] = it["section"]
+        rows.append(r)
+    by_id = {i.get("id"): i for i in items + load("manual", [])}
+    done = [{"id": k, "title": by_id[k].get("title", ""), "task": task_of(by_id[k], prefs)}
+            for k, p in prefs.items() if k in by_id and p.get("status") == "done" and not p.get("task_done")
+            and not p.get("no_sync") and task_of(by_id[k], prefs) not in ("", "created")]
+    plan = sync_plan(state)
+    return AGENT_SYNC_PROMPT.format(
+        tracker=tracker(cfg), tasklist=tasklist(cfg),
+        inbox="python3 " + shlex.quote(os.path.abspath(__file__)),
+        sections=", ".join(secs) or "(none yet)",
+        plan="\n".join("- " + describe(c, tracker(cfg)) for c in plan) or "- (nothing obvious)",
+        todo=json.dumps(rows, indent=1, ensure_ascii=False),
+        done=json.dumps(done, indent=1, ensure_ascii=False))
+
+
+def agent_sync(client, state=None):
+    """Open a Claude window (your command) that syncs your list with the
+    tracker: it shows its plan, waits for your OK, and records what it did
+    here with inbox.py link / synced / sections. Returns the window."""
+    exe = " ".join(shlex.quote(w) for w in (claude_cmd() or ["claude"]))
+    me = "Bash(python3 %s:*)" % os.path.abspath(__file__)
+    cmd = "%s --allowedTools %s -- %s" % (exe, shlex.quote(me), shlex.quote(agent_sync_prompt(state)))
+    win = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", "sync", "-c", HOME, cmd)
+    if win:
+        tmux(*(["switch-client"] + (["-c", client] if client else []) + ["-t", win]))
+        hist = load("sync", [])
+        hist.append({"at": int(time.time()), "agent": True, "window": win})
+        save("sync", hist[-30:])
+    return win
+
+
+def link_item(item_id, url, section=""):
+    """What a sync window records: this to-do now has this tracker task."""
+    if item_id not in {i.get("id") for i in all_items()}:
+        return "no item %s" % item_id
+    if not re.match(r"^https?://", url or ""):
+        return "not a link: %s" % url
+    set_pref(item_id, task_url=url, task_section=" ".join(section.split()) or None)
+    write_summary()
+    return ""
+
+
 def work_on(item, directory, client):
     """A Claude Code window for this item: its window if it is still open,
     else its session resumed where it left off, else a new one started on
@@ -2153,12 +2290,12 @@ def ui(stdscr, args):
         elif mode == "sync":
             title = "Sync to %s" % tname
             put(3, 1, title, pal["cyan"] | bold)
-            put(3, 3 + len(title), "what a sync changes there · space skip one · n never sync it"
-                                   " · ↵ make these changes · Esc back", dim)
+            put(3, 3 + len(title), "what looks out of sync · space skip one · n never sync it"
+                                   " · ↵ open a Claude window to do it · Esc back", dim)
             plan_sel = max(0, min(plan_sel, len(plan_now) - 1))
             y = 5
             if not plan_now:
-                put(y, 3, "Nothing to change: your to-do list and %s agree." % tname, dim)
+                put(y, 3, "Nothing looks out of sync. Enter still opens a Claude window to check %s." % tname, dim)
                 y += 1
             for n, c in enumerate(plan_now[:max(0, h - 16)]):
                 on = (c["op"], c["item"]) not in skipped
@@ -2166,22 +2303,26 @@ def ui(stdscr, args):
                 put(y, 3, ("[x] " if on else "[ ] ") + describe(c, tname), a | (0 if on else dim))
                 y += 1
             y += 1
-            put(y, 3, "It uses only the %s tools of your Claude Code connectors, never deletes, and "
-                      "searches first so nothing is made twice." % tname, dim)
-            y += 1
+            put(y, 3, "Enter opens a Claude window (started your way, C) with this list as its task. It finds "
+                      "your real %s sections, shows you its plan and waits for your OK," % tname, dim)
+            put(y + 1, 3, "never deletes or messages anyone, and records what it did here (inbox.py link, "
+                          "synced, sections), so this list and %s stay in step." % tname, dim)
+            y += 3
             hist = load("sync", [])
             if hist:
                 hh = hist[-1]
-                last = "Last sync %s ago%s: %d of %d done" % (ago(hh["at"], now), " (by itself)" if hh.get("auto") else "",
-                                                             hh.get("done", 0), hh.get("asked", 0))
-                if hh.get("failed"):
-                    last += " · " + hh["failed"][0]
+                if hh.get("agent"):
+                    last = "Last sync: a Claude window, %s ago" % ago(hh["at"], now)
+                else:
+                    last = "Last sync %s ago: %d of %d done" % (ago(hh["at"], now), hh.get("done", 0), hh.get("asked", 0))
+                    if hh.get("failed"):
+                        last += " · " + hh["failed"][0]
                 put(y, 3, last, pal["P0"] if hh.get("failed") or hh.get("missing") else dim)
                 y += 1
             if sst.get("error") and not syncing(sst):
                 put(y, 3, "Last sync: " + sst["error"], pal["P0"])
                 y += 1
-            put(y, 3, "Only when you press Enter here: it never syncs by itself.", dim)
+            put(y, 3, "Only when you press Enter here: nothing syncs by itself.", dim)
         elif mode == "rules":
             rs = rules()
             put(3, 1, "Rules", pal["cyan"] | bold)
@@ -2345,7 +2486,7 @@ def ui(stdscr, args):
         elif mode == "steps":
             keys = "Esc back   r stop the refresh   C how Claude Code is started"
         elif mode == "sync":
-            keys = "j/k choose  ←/→ section  space skip  n never sync this one  ↵ make the checked changes  Esc back"
+            keys = "j/k choose  ←/→ section  space skip  n never sync this one  ↵ open the sync window  Esc back"
         elif view == "To do":
             keys = "↵ open  L linked  w Claude on it  J/K move  T top+pin  d done  x not relevant  1-4 priority  s snooze  i internal  u undo"
         elif view == "New":
@@ -2469,10 +2610,17 @@ def ui(stdscr, args):
                 write_summary()
                 msg = "Never synced: %s. (u undoes)" % clip(c.get("title", ""), 40)
             elif k in ("\n", "\r", curses.KEY_ENTER):
-                chosen = [c for c in plan_now if (c["op"], c["item"]) not in skipped]
-                err = sync_start(chosen, True)
-                msg = err[:1].upper() + err[1:] + "." if err else "Syncing %d change%s to %s…" % (
-                    len(chosen), "" if len(chosen) == 1 else "s", tname)
+                # A Claude window of yours does it: plan first, your OK, then it records it here.
+                for c in plan_now:
+                    if (c["op"], c["item"]) in skipped:
+                        set_pref(c["item"], no_sync=True)       # skipped: left out of this one
+                win = agent_sync(args.client)
+                for c in plan_now:
+                    if (c["op"], c["item"]) in skipped:
+                        set_pref(c["item"], no_sync=None)
+                if win:
+                    return
+                msg = "Could not open a Claude window."
                 skipped = set()
             continue
         if mode == "rules":
@@ -2552,8 +2700,9 @@ def ui(stdscr, args):
         elif it is None or it.get("header"):
             continue
         elif k in ("\n", "\r", curses.KEY_ENTER, "o"):
-            if it.get("url"):
-                msg = "Opened." if open_url(it["url"]) else "Could not open the link."
+            link = it.get("url") or (it["id"] if str(it.get("id", "")).startswith("http") else "")
+            if link:
+                msg = "Opened." if open_url(link) else "Could not open the link."
             else:
                 msg = "No link for this one. Press w to work on it in Claude."
         elif k == "L":
@@ -2633,6 +2782,13 @@ def main():
     sub.add_parser("summary")
     sub.add_parser("list")
     sub.add_parser("sync").add_argument("--apply", action="store_true")
+    p = sub.add_parser("link")
+    p.add_argument("item")
+    p.add_argument("task_url")
+    p.add_argument("--section", default="")
+    sub.add_parser("synced").add_argument("item")
+    sub.add_parser("sections").add_argument("names")
+    sub.add_parser("sync-task")
     a = ap.parse_args()
     if a.cmd == "ui":
         os.environ.setdefault("ESCDELAY", "25")
@@ -2653,6 +2809,22 @@ def main():
         auto()
     elif a.cmd == "summary":
         write_summary()
+    elif a.cmd == "link":
+        err = link_item(a.item, a.task_url, a.section)
+        print(err or "Linked %s to %s%s." % (a.item, a.task_url, (" (%s)" % a.section) if a.section else ""))
+        sys.exit(1 if err else 0)
+    elif a.cmd == "synced":
+        if a.item not in {i.get("id") for i in all_items()}:
+            sys.exit("no item %s" % a.item)
+        set_pref(a.item, task_done=True)
+        write_summary()
+        print("Marked %s as synced (its task is complete)." % a.item)
+    elif a.cmd == "sections":
+        names = set_my_sections(a.names)
+        write_summary()
+        print("Sections: %s." % (", ".join(names) or "from the tracker"))
+    elif a.cmd == "sync-task":
+        print(agent_sync_prompt())
     elif a.cmd == "sync":
         plan = sync_plan()
         tn = tracker()

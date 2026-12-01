@@ -1696,20 +1696,31 @@ def inbox_checks(c, W):
               wait(lambda: b"Sync to Asana" in c.buf and b"Create" in c.buf, 3), c.buf[-400:])
         time.sleep(0.5)
         check("inbox: ...and nothing runs until you press Enter", open(log).read().count("CALL") == calls_before)
+        wa = os.path.join(stub, "work-args")
+        if os.path.exists(wa):
+            os.remove(wa)
+        before_sync = set(windows())
         c.send("\r")
-        sst = os.path.join(box, "sync-status.json")
-        check("inbox: Enter makes the changes",
-              wait(lambda: os.path.exists(sst) and json.load(open(sst)).get("state") == "idle", 10)
-              and prefs().get(mine_id, {}).get("task_url"), str(prefs().get(mine_id)))
-        sync_call = [x for x in open(log).read().split("CALL\n") if '"results"' in x][-1].splitlines()
-        check("inbox: a sync may use only the Asana tools (no shell), never delete or comment",
-              sync_call[sync_call.index("--tools") + 1] == "ToolSearch" and sync_call[sync_call.index("--permission-mode") + 1] == "dontAsk"
-              and sync_call[sync_call.index("--allowedTools") + 1:sync_call.index("--disallowedTools")]
-              == ["mcp__claude_ai_Asana__*", "mcp__Asana__*", "ToolSearch"]
-              and "mcp__*__*delete*" in sync_call and "mcp__*__*comment*" in sync_call,
-              "\n".join(sync_call[:40]))
-        check("inbox: afterwards there is nothing left to sync",
-              wait(lambda: b"Nothing to change" in c.buf, 3), c.buf[-300:])
+        check("inbox: Enter opens a Claude window with the sync as its task",
+              wait(lambda: os.path.exists(wa) and len(set(windows()) - before_sync) == 1, 5), str(windows()))
+        sargs = open(wa).read().split("\n")
+        stask = "\n".join(sargs)
+        check("inbox: ...it may run only inbox.py to record what it did, shows its plan first",
+              sargs[sargs.index("--allowedTools") + 1] == "Bash(python3 %s:*)" % py
+              and "Sync my inbox's to-do list with Asana" in stask and "wait for my OK" in stask
+              and "never delete anything" in stask and "Call the vendor" in stask, stask[:400])
+        # What the window records here, as the task tells it to.
+        r = subprocess.run(["python3", "-I", py, "link", mine_id, "https://example.com/asana/50", "--section", "Doing"],
+                           env=env, capture_output=True, text=True)
+        subprocess.run(["python3", "-I", py, "sections", "Doing, Waiting, Later"], env=env, capture_output=True)
+        check("inbox: inbox.py link records the task it made",
+              r.returncode == 0 and prefs().get(mine_id, {}).get("task_url") == "https://example.com/asana/50", r.stdout + r.stderr)
+        left = subprocess.run(["python3", "-I", py, "sync"], env=env, capture_output=True, text=True).stdout
+        check("inbox: ...and that one is in step now", "Call the vendor" not in left, left)
+        for new_w in set(windows()) - before_sync:
+            tmux("kill-window", "-t", new_w, check=False)
+        tmux("select-window", "-t", cur)
+        time.sleep(0.4)
         c.send("\x1b")
         c.send("\x1b")
         time.sleep(0.4)
