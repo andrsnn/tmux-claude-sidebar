@@ -300,12 +300,12 @@ EOF
   elif [ -z "$ibat" ] && [ "${ibnew:-0}${ibtodo:-0}" = 00 ]; then
     ibt="${GREY}press [↻] to fill${R}" ibn=17
   else
-    # "3 new · 12 in all": not seen yet, and everything waiting (red if urgent).
+    # "3 new · 12 to do": new ones to triage, and your list (red if urgent).
     ibt="" ibn=0 ibtodo=${ibtodo:-0}
     if [ "${ibnew:-0}" != 0 ]; then ibt="${YELLOW}${ibnew} new${R} ${GREY}·${R} "; ibn=$((${#ibnew} + 7)); fi
     if [ "${ibp0:-0}" != 0 ]; then tc="$BRED"; else tc=""; fi
-    ibt="$ibt${tc}${ibtodo}${R} in all"
-    ibn=$((ibn + ${#ibtodo} + 7))
+    ibt="$ibt${tc}${ibtodo}${R} to do"
+    ibn=$((ibn + ${#ibtodo} + 6))
     # "⇅2": changes waiting for a sync to your task tracker (S in the inbox).
     if [ "${ibsync:-0}" != 0 ] && [ $((inner - 18 - ibn - 2 - ${#ibsync})) -ge 0 ]; then
       ibt="$ibt ${GREY}⇅${ibsync}${R}"; ibn=$((ibn + 2 + ${#ibsync}))
