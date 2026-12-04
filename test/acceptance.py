@@ -395,6 +395,7 @@ def run(c, work, proj):
           all(len(sidebar_panes(w)) == 1 for w in windows()))
 
     modifier_drag_checks(c, W)
+    zoom_checks(c, W)
     width_checks(c, W)
     attention_checks(c, W, ec)
     keys_checks(c, W)
@@ -425,6 +426,45 @@ def modifier_drag_checks(c, W):
         time.sleep(0.5)
         check("drag: %s+drag opens no pane and moves none" % name, layout() == before,
               "before %r after %r" % (before, layout()))
+
+
+def zoom_checks(c, W):
+    """A window you switch to is never left "full screen" without its sidebar."""
+    a = current_window()
+    made = None
+    if len(windows()) < 2:
+        made = tmux("new-window", "-d", "-t", "work", "-P", "-F", "#{window_id}")
+        wait(lambda: len(sidebar_panes(made)) == 1, 4)
+    b = next(w for w in windows() if w != a)
+    zoomed = lambda: fmt(b, "#{window_zoomed_flag}") == "1"
+    tmux("resize-pane", "-Z", "-t", main_pane(b))
+    check("zoom: (setup) the other window is zoomed", zoomed())
+    tmux("select-window", "-t", b)
+    check("zoom: a zoomed window you switch to is unzoomed, its sidebar shown",
+          wait(lambda: not zoomed() and len(sidebar_panes(b)) == 1, 3), fmt(b, "#{window_zoomed_flag}"))
+    c.prefix("z")
+    check("zoom: prefix z on the window you are on still zooms, and stays",
+          wait(zoomed, 3) and not wait(lambda: not zoomed(), 1.5))
+    c.prefix("z")
+    wait(lambda: not zoomed(), 3)
+    tmux("select-window", "-t", a)
+    tmux("kill-pane", "-t", sidebar_panes(b)[0])
+    wait(lambda: not sidebar_panes(b), 3)
+    tmux("select-window", "-t", b)
+    check("zoom: a window whose sidebar is gone gets it back when you switch to it",
+          wait(lambda: len(sidebar_panes(b)) == 1, 3), str(sidebar_panes(b)))
+    tmux("set", "-g", "@claude_sidebar_keep_zoom", "on")
+    tmux("select-window", "-t", a)
+    tmux("resize-pane", "-Z", "-t", main_pane(b))
+    tmux("select-window", "-t", b)
+    check("zoom: with @claude_sidebar_keep_zoom on it stays zoomed",
+          not wait(lambda: not zoomed(), 1.5))
+    tmux("set", "-gu", "@claude_sidebar_keep_zoom")
+    tmux("resize-pane", "-Z", "-t", main_pane(b))
+    tmux("select-window", "-t", a)
+    if made:
+        tmux("kill-window", "-t", made)
+    time.sleep(0.5)
 
 
 def width_checks(c, W):
@@ -1248,7 +1288,9 @@ def stale_checks(c, W):
     old_unread = new("review", 3 * day)
     fresh = new("done", day - 600)
     old_needs = new("needs", 5 * day)
-    old_sched = new("done", 5 * day, sched_owned="1")
+    # A scheduled run's window (followup, so the scheduler's own cleanup of old
+    # finished runs, which may tick during this test, leaves it alone).
+    old_sched = new("done", 5 * day, sched_owned="1", verdict="followup")
     plain = new(None, 0)
     # The window you are on is never closed, however old.
     tmux("set", "-w", "-t", cur, "@claude_state", "done")
@@ -1276,7 +1318,7 @@ def stale_checks(c, W):
         c.send("y")
         check("stale: answering y closes the stale windows",
               wait(lambda: not (stale & set(windows())), 4), windows())
-        check("stale: every other window is kept", kept <= set(windows()), windows())
+        check("stale: every other window is kept", kept <= set(windows()), "%s missing: %s" % (windows(), sorted(kept - set(windows()))) + " fresh=%s old_needs=%s old_sched=%s plain=%s cur=%s" % (fresh, old_needs, old_sched, plain, cur))
         check("stale: you stay on your window", current_window() == cur, current_window())
         check("stale: the button is gone when nothing is stale",
               wait(lambda: button() is None, 3), "\n".join(sidebar_lines()))

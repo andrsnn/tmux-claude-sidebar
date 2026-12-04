@@ -27,6 +27,8 @@ if tmux list-sessions >/dev/null 2>&1; then
            client-attached; do
     tmux set-hook -gu "$h[70]" 2>/dev/null || true
   done
+  tmux set-hook -gu "session-window-changed[71]" 2>/dev/null || true
+  tmux set-hook -gu "client-session-changed[71]" 2>/dev/null || true
   tmux list-panes -a -F '#{?@sidebar,#{pane_id},}' | grep . |
     while read -r p; do tmux kill-pane -t "$p"; done || true
   # Back to tmux's defaults, then re-read your config so any bindings of your

@@ -109,7 +109,7 @@ ensure() {
   win="$1"
   [ "$(tmux display-message -p -t "$win" '#{@claude_sidebar_hidden}' 2>/dev/null)" = 1 ] && return 0
   window_sidebars "$win" >/dev/null && return 0
-  # Splitting would unzoom it; the next ensure (new window, reload) adds it.
+  # Splitting would unzoom it; switching to it unzooms it (sidebar.conf).
   [ "$(tmux display-message -p -t "$win" '#{window_zoomed_flag}')" = 1 ] && return 0
   # -d keeps focus on the main pane; -f -b puts it full height on the left.
   new=$(tmux split-window -hbfd -l "$(width)" -t "$win" -P -F '#{pane_id}' "exec '$DIR/render.sh'" 2>/dev/null) || return 0

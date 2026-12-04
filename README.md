@@ -291,6 +291,12 @@ From the top:
   (it is saved in `~/.tmux/claude-sidebar-width`).
 - **`Ctrl-b S`** hides or shows the sidebar in every window of the session. New
   windows follow the current setting.
+- **No window left "full screen"**: a zoomed window hides its sidebar (tmux
+  3.8 zooms a pane when you click the `[z]` on a pane border, and a chooser
+  can leave a window zoomed). When you switch to a window it is unzoomed, and
+  its sidebar is put back if it is missing. `Ctrl-b z` still zooms the
+  window you are on; `set -g @claude_sidebar_keep_zoom on` in
+  `~/.tmux.conf` keeps windows zoomed when you come back to them.
 - **Window names** come from the title Claude Code gives its session, like
   Terminal tabs do. Until Claude sets a title, the window is named after its
   directory. If your worktree directories share a prefix (`myrepo-feature`),
@@ -452,7 +458,9 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
   newer prompt has replaced is dropped.
 - tmux hooks (`session-window-changed`, `client-session-changed`,
   `client-focus-in`, `client-attached`) mark as read (`review` becomes `done`) the
-  window a focused client is showing.
+  window a focused client is showing. On the first two, tmux itself also
+  unzooms the window you switched to (no shell, so nothing lags behind you)
+  and `sidebar.sh ensure` puts its sidebar back if it is missing.
 - `sched.py daemon` is started by the tmux config, once per tmux server (a
   lock file makes a second start exit), checks the schedules every 15
   seconds, and exits when the tmux server does. It writes a one-line-per-task
