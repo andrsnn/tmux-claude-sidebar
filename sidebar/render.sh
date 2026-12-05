@@ -50,6 +50,25 @@ fit_() {
   pad_ $((w - ${#t})); F="$t$P"
 }
 
+# What Claude Code's screen in pane $1 shows at the bottom: "idle" or
+# "working" when its own input box is there (a rule, a line starting with ❯,
+# a rule; the footer below says "esc to interrupt" while it works), nothing
+# while a permission prompt or a question replaces the box.
+input_box() {
+  tmux capture-pane -p -t "$1" 2>/dev/null | awk '
+    { line[NR] = $0 }
+    END {
+      n = NR
+      while (n > 0 && line[n] ~ /^[ \t]*$/) n--
+      if (n == 0 || index(line[n], "Esc to cancel") || index(line[n], "Enter to select")) exit
+      r1 = 0; r2 = 0
+      for (i = n; i > 0 && i > n - 40; i--)
+        if (line[i] ~ /^(─)+$/) { if (!r2) r2 = i; else { r1 = i; break } }
+      if (r1 && line[r1 + 1] ~ /^❯/)
+        print (index(line[n], "esc to interrupt") ? "working" : "idle")
+    }'
+}
+
 # age_ SECONDS -> $A, "<1m", "5m", "3h", "2d"
 age_() {
   local s="$1"
@@ -167,6 +186,17 @@ EOF
       elif [ $((now - hash_at)) -ge "$stall" ]; then
         tmux set -w -t "$wid" @claude_state idle \; set -w -t "$wid" @claude_updated "$hash_at" 2>/dev/null
         state=idle updated=$hash_at
+      fi
+    fi
+    if [ "$state" = needs ] && [ "$stallnow" = 1 ] && [ -n "$cp" ] && [ $((now - updated)) -ge 5 ]; then
+      # Esc or "No" at a permission prompt or a question runs no hook either,
+      # so "needs you" would stay. Once Claude's own input box is back on the
+      # screen, nothing waits on you there any more.
+      back=$(input_box "$cp")
+      if [ -n "$back" ]; then
+        tmux set -w -t "$wid" @claude_state "$back" \; set -w -t "$wid" @claude_updated "$now" \; \
+             set -uw -t "$wid" @claude_hash 2>/dev/null
+        state=$back updated=$now
       fi
     fi
     # ("review" becomes "done" when you look: sidebar.sh seen, from tmux hooks.)

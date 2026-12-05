@@ -682,6 +682,35 @@ def attention_checks(c, W, ec):
               wait(lambda: fmt(b, "#{@claude_state}") == "idle", 20), fmt(b, "#{@claude_state}"))
     finally:
         tmux("set", "-gu", "@claude_sidebar_stall")
+
+    # Esc or "No" at a permission prompt runs no hook either: "needs you" ends
+    # once Claude's own input box is back on screen, not while the prompt is.
+    rule = "\u2500" * 40
+    def draw(lines):
+        tmux("send-keys", "-t", pb, "C-c")
+        tmux("send-keys", "-t", pb, "clear; printf '%s\\n' " + " ".join(
+            "'%s'" % l for l in lines) + "; sleep 120", "Enter")
+    try:
+        draw([rule, " Bash command", " touch newfile.txt", " Do you want to proceed?",
+              " \u276f 1. Yes", "   2. No", " Esc to cancel \u00b7 Tab to amend"])
+        time.sleep(1)
+        run_hook(pb, "needs", {})
+        check("needs: a permission prompt shows needs you", fmt(b, "#{@claude_state}") == "needs")
+        time.sleep(12)
+        check("needs: ...and stays while the prompt is on screen", fmt(b, "#{@claude_state}") == "needs",
+              fmt(b, "#{@claude_state}"))
+        draw(["  Did not run 1 call", "  \u23bf  Interrupted \u00b7 What should Claude do instead?",
+              rule, "\u276f ", rule, "  \u23f8 manual mode on \u00b7 ? for shortcuts"])
+        check("needs: dismissed (Esc or No, no hook): idle once the input box is back",
+              wait(lambda: fmt(b, "#{@claude_state}") == "idle", 15), fmt(b, "#{@claude_state}"))
+        run_hook(pb, "needs", {})
+        draw(["  \u23bf  $ touch newfile.txt", "\u2733 Working\u2026", rule, "\u276f ", rule,
+              "  \u23f8 manual mode on \u00b7 esc to interrupt"])
+        check("needs: answered and Claude goes on: working",
+              wait(lambda: fmt(b, "#{@claude_state}") == "working", 15), fmt(b, "#{@claude_state}"))
+    finally:
+        tmux("send-keys", "-t", pb, "C-c")
+        tmux("send-keys", "-t", pb, "clear", "Enter")
     clear_states()
 
 

@@ -469,6 +469,9 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
   - Esc fires no hook, so a `working` window whose screen has not changed for
     20 seconds is shown `idle` (a working Claude redraws its spinner every
     second, even while a long command runs).
+  - Esc or "No" at a permission prompt (or a question) fires no hook either,
+    so a `needs` window whose screen shows Claude's own input box again (the
+    prompt is gone) is shown `idle`, or `working` if Claude went on.
   - If Claude Code's process is gone (killed, crashed) without a SessionEnd
     and its pane is back at a shell prompt, the status is cleared.
 
@@ -477,8 +480,10 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
 - **Esc shows "working" for up to 20 seconds.** Claude Code runs no hook when
   you interrupt it with Esc; the sidebar notices once Claude's screen stops
   changing. Only the sidebar of the window you are on does this check.
-- **"needs you" lasts until the tool finishes.** After you approve a long
-  command, the row says `needs you` until the command ends.
+- **"needs you" lasts a few seconds after you answer.** Approving a long
+  command, or dismissing a prompt with Esc or "No", runs no hook; the
+  sidebar notices within about 5 seconds, from Claude's screen (its input box
+  is back). Only the sidebar of the window you are on does this check.
 - **One status per window.** Two Claude sessions in one window share it.
 - **Long names are cut** to 17 characters at the default width. Widen the
   sidebar with `[+]` to see more.
