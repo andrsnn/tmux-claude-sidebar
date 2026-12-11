@@ -627,6 +627,30 @@ def attention_checks(c, W, ec):
           wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
     check("unread: prefix u is the sidebar's (tmux leaves u unbound)",
           "toggle-read" in tmux("list-keys", "-T", "prefix", "u"))
+    # prefix U: always unread (again: already unread).
+    c.prefix("U")
+    check("unread: prefix U marks it unread",
+          wait(lambda: fmt(a, "#{@claude_state}") == "review", 3), fmt(a, "#{@claude_state}"))
+    c.prefix("U")
+    time.sleep(0.5)
+    check("unread: prefix U again keeps it unread", fmt(a, "#{@claude_state}") == "review")
+    c.prefix("u")
+    wait(lambda: fmt(a, "#{@claude_state}") == "done", 3)
+    # From a shell in the window: sidebar.sh unread / read, no window given.
+    sbsh = os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh")
+    subprocess.run([sbsh, "unread"], env=tmux_env(pa))
+    check("unread: 'sidebar.sh unread' marks the window it runs in unread",
+          wait(lambda: fmt(a, "#{@claude_state}") == "review", 3), fmt(a, "#{@claude_state}"))
+    subprocess.run([sbsh, "read"], env=tmux_env(pa))
+    check("unread: 'sidebar.sh read' marks it read",
+          wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
+    # Idle (a Claude window with nothing new): prefix u makes it unread too.
+    tmux("set", "-w", "-t", a, "@claude_state", "idle")
+    c.prefix("u")
+    check("unread: prefix u on an idle window marks it unread",
+          wait(lambda: fmt(a, "#{@claude_state}") == "review", 3), fmt(a, "#{@claude_state}"))
+    c.prefix("u")
+    wait(lambda: fmt(a, "#{@claude_state}") == "done", 3)
     tmux("select-window", "-t", cur)
     wait(lambda: current_window() == cur, 3)
 
@@ -853,6 +877,26 @@ def menu_checks(c, W):
         c.send("r")
         check("menu: marking unread -> review",
               wait(lambda: fmt(target, "#{@claude_state}") == "review", 3), fmt(target, "#{@claude_state}"))
+        # An idle Claude window (nothing to read yet) can be marked unread too.
+        tmux("set", "-w", "-t", target, "@claude_state", "idle")
+        wait(lambda: "=idle=" in tmux("show", "-pqv", "-t", sbp, "@sidebar_rows"), 3)
+        y = wait(lambda: name_rows([name])[0])
+        right_click(5, y)
+        check("menu: offers 'Mark as unread' on an idle window",
+              wait(lambda: b"Mark as unread" in c.buf, 3), c.buf[-400:])
+        c.send("r")
+        check("menu: idle -> unread",
+              wait(lambda: fmt(target, "#{@claude_state}") == "review", 3), fmt(target, "#{@claude_state}"))
+        # No such entry where there is nothing to mark (no Claude Code).
+        tmux("set", "-uw", "-t", target, "@claude_state")
+        wait(lambda: "=" + target + "=" in tmux("show", "-pqv", "-t", sbp, "@sidebar_rows") and
+             "=%s=%s==" % (target, fmt(target, "#{window_index}")) in tmux("show", "-pqv", "-t", sbp, "@sidebar_rows"), 3)
+        y = wait(lambda: name_rows([name])[0])
+        right_click(5, y)
+        wait(lambda: b"Move down" in c.buf, 3)
+        check("menu: no 'Mark as unread' on a window without Claude Code", b"Mark as unread" not in c.buf,
+              c.buf[-400:])
+        c.send("\x1b")
         tmux("set", "-w", "-t", target, "@claude_state", "done")
         # Close all below: the rows under the one you right-click, never the window you are on.
         extra = [tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", n_, "-t", "work:%d" % i_).strip()

@@ -17,14 +17,15 @@
 #   sidebar.sh search <client>        open the prompt search popup
 #   sidebar.sh act <what> <client>    a right-click menu choice (menu.conf)
 #   sidebar.sh move <window> up|down|top           reorder windows
-#   sidebar.sh read <window>|all      mark as read ("review" becomes "done");
+#   sidebar.sh read [<window>|all]    mark as read ("review" becomes "done");
 #                                     "reviewed" is the same
-#   sidebar.sh unread <window>        mark a finished window unread again
+#   sidebar.sh unread [<window>] [client]  mark a finished or idle window
+#                                     unread (prefix U); no window: this one
 #   sidebar.sh toggle-read <window> [client]  read <-> unread (prefix u)
 #   sidebar.sh dblclick <client>      double-click on a row: mark the window
 #                                     the click went to as read
 #   sidebar.sh save-double-click      keep tmux's own double-click elsewhere
-#   sidebar.sh read-key               bind prefix u, unless it is yours
+#   sidebar.sh read-key               bind prefix u and U, unless yours
 #   sidebar.sh save-right-click       keep tmux's own right-click elsewhere
 #   sidebar.sh wrapped <window>       mark a follow-up as wrapped up
 #   sidebar.sh judge on|off|toggle|load   the AI wrapped-up / follow-up check (off by default)
@@ -307,11 +308,40 @@ reviewed() {
   return 0
 }
 
-# Back to unread, to come back to: only a finished turn ("done").
+# Back to unread, to come back to: a finished turn ("done", also "to do") or
+# a Claude window waiting for you ("idle"). Not while Claude is working or
+# needs you: its next hook would change it anyway.
+can_unread() {
+  case "$(tmux display -p -t "$1" '#{@claude_state}' 2>/dev/null)" in
+    done|idle) return 0 ;;
+  esac
+  return 1
+}
+
 unread_win() {
-  [ "$(tmux display -p -t "$1" '#{@claude_state}' 2>/dev/null)" = done ] &&
-    tmux set -w -t "$1" @claude_state review
+  can_unread "$1" && tmux set -w -t "$1" @claude_state review
   wake
+  return 0
+}
+
+# No window given: the one you are in (from a shell in tmux, or a binding).
+this_window() {
+  if [ -n "$1" ]; then echo "$1"; else tmux display -p '#{window_id}' 2>/dev/null; fi
+}
+
+# prefix U (and sidebar.sh unread): mark it unread, and say so.
+unread_cmd() {
+  win=$(this_window "$1") client="$2"
+  [ -n "$win" ] || return 0
+  case "$(tmux display -p -t "$win" '#{@claude_state}' 2>/dev/null)" in
+    done|idle) unread_win "$win"; msg="Marked as unread" ;;
+    review) msg="Already unread" ;;
+    working) msg="Claude is still working here" ;;
+    needs) msg="Claude needs you here: answer it" ;;
+    *) msg="No Claude Code in this window" ;;
+  esac
+  if [ -n "$client" ]; then tmux display-message -c "$client" "$msg"
+  elif [ -z "$1" ]; then tmux display-message "$msg"; fi
   return 0
 }
 
@@ -320,10 +350,10 @@ toggle_read() {
   win="$1" client="$2"
   case "$(tmux display -p -t "$win" '#{@claude_state}' 2>/dev/null)" in
     review) read_win "$win"; msg="Marked as read" ;;
-    done) unread_win "$win"; msg="Marked as unread" ;;
+    done|idle) unread_win "$win"; msg="Marked as unread" ;;
     working) msg="Claude is still working here" ;;
     needs) msg="Claude needs you here: answer it" ;;
-    *) msg="Nothing to mark as read here" ;;
+    *) msg="No Claude Code in this window" ;;
   esac
   if [ -n "$client" ]; then tmux display-message -c "$client" "$msg"
   else tmux display-message "$msg"; fi
@@ -708,12 +738,18 @@ save_double_click() {
   return 0
 }
 
-# prefix u: mark the window you are in read (or unread again). Only if u is
-# not bound to something of yours (tmux leaves it unbound).
+# prefix u: mark the window you are in read (or unread again); prefix U:
+# mark it unread. Each only if that key is not bound to something of yours
+# (tmux leaves both unbound).
 read_key() {
   cur=$(tmux list-keys -T prefix u 2>/dev/null)
-  case "$cur" in ''|*sidebar.sh*) ;; *) return 0 ;; esac
-  tmux bind-key -T prefix u run-shell -b "'$DIR/sidebar.sh' toggle-read #{q:window_id} #{q:client_name}"
+  case "$cur" in ''|*sidebar.sh*)
+    tmux bind-key -T prefix u run-shell -b "'$DIR/sidebar.sh' toggle-read #{q:window_id} #{q:client_name}" ;;
+  esac
+  cur=$(tmux list-keys -T prefix U 2>/dev/null)
+  case "$cur" in ''|*sidebar.sh*)
+    tmux bind-key -T prefix U run-shell -b "'$DIR/sidebar.sh' unread #{q:window_id} #{q:client_name}" ;;
+  esac
   return 0
 }
 
@@ -734,8 +770,8 @@ case "$cmd" in
   search) search "$@" ;;
   act) act "$@" ;;
   move) move "$@" ;;
-  reviewed|read) reviewed "$@" ;;
-  unread) unread_win "$@" ;;
+  reviewed|read) w=$(this_window "$1"); [ -n "$w" ] && reviewed "$w" ;;
+  unread) unread_cmd "$@" ;;
   toggle-read) toggle_read "$@" ;;
   dblclick) dblclick "$@" ;;
   save-double-click) save_double_click ;;

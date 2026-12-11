@@ -61,11 +61,17 @@ From the top:
     choose "Mark as read" ("Mark all as read" for every window), or press
     `Ctrl-b u` in the window.
 
-  `Ctrl-b u` on a read window, or "Mark as unread" in the right-click menu,
-  makes it unread again, to come back to. `Ctrl-b u` is only bound if you
-  have not bound `u` yourself. To have windows marked read when you look at
-  them instead (the current window, with the terminal focused), put
+  To have windows marked read when you look at them instead (the current
+  window, with the terminal focused), put
   `set -g @claude_sidebar_read_on_view on` in `~/.tmux.conf`.
+- **Mark it unread**, to come back to it later: right-click its row and choose
+  "Mark as unread", press `Ctrl-b U` (or `Ctrl-b u` on a read window) in it,
+  or run `~/.tmux/sidebar/sidebar.sh unread` from a shell in that window
+  (`sidebar.sh unread @12` for another window; `sidebar.sh read` does the
+  opposite). This works on a finished window and on an idle one (Claude
+  waiting for you, nothing new), not while Claude is working or needs you.
+  `Ctrl-b u` and `Ctrl-b U` are only bound if you have not bound those
+  keys yourself.
 - **Wrapped up, or come back to it?** Off by default, since nothing in the
   sidebar runs Claude unless you ask: turn it on from the right-click menu
   or with `~/.tmux/sidebar/sidebar.sh judge on`. Then, when a turn ends, a
@@ -331,8 +337,8 @@ Right-click on a window row:
 ![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn on the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
-`Ctrl-b I`, `Ctrl-b F`, `Ctrl-b T` and `Ctrl-b u` (`u` is unbound in tmux;
-it is left alone if you bound it).
+`Ctrl-b I`, `Ctrl-b F`, `Ctrl-b T`, `Ctrl-b u` and `Ctrl-b U` (tmux leaves
+`u` and `U` unbound; each is left alone if you bound it).
 
 Clicking `×` on the "Review cache PR" row shows this prompt at the bottom.
 `y` closes the window, `n` keeps it:
@@ -472,7 +478,7 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
   newer prompt has replaced is dropped.
 - `review` becomes `done` (read) only when you mark it read (`sidebar.sh read
   <window>|all`, from the `☐`, a double-click, the menu or `Ctrl-b u`;
-  `sidebar.sh unread <window>` undoes it); your next prompt makes it
+  `sidebar.sh unread [<window>]` or `Ctrl-b U` undoes it, also on an idle window); your next prompt makes it
   `working`. tmux hooks (`session-window-changed`, `client-session-changed`,
   `client-focus-in`, `client-attached`) redraw the sidebars, and with
   `@claude_sidebar_read_on_view on` also mark read the window a focused client

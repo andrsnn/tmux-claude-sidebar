@@ -118,6 +118,7 @@ c|new window|c
 ,|rename window|,
 &|close window|&
 u|mark read / unread|u
+U|mark unread|U
 I|inbox|I
 F|search prompts|F
 T|scheduled tasks|T
