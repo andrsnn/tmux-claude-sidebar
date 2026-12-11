@@ -92,9 +92,10 @@ stlabel() {
   case "$1" in
     working) st="${BLUE}● working${R}  " ;;
     needs)   st="${BYELLOW}! needs you${R}" ;;
-    # Finished since you last looked (why it needs you, if it does: search).
-    review|followup) st="${YELLOW}◆ unread${R}   " ;;
-    # You have looked, and Claude is waiting on your answer or decision.
+    # Finished, and you have not answered it or marked it read. The box
+    # marks it read (sidebar.sh click); why it needs you, if it does: search.
+    review|followup) st="${YELLOW}◆ unread ☐${R} " ;;
+    # Read, and Claude is waiting on your answer or decision.
     todo)    st="${MAGENTA}↩ to do${R}    " ;;
     # Nothing needed (done, idle), or no Claude Code in this window.
     *)       st="           " ;;
@@ -116,6 +117,7 @@ w|pick from list|w
 c|new window|c
 ,|rename window|,
 &|close window|&
+u|mark read / unread|u
 I|inbox|I
 F|search prompts|F
 T|scheduled tasks|T
@@ -199,9 +201,9 @@ EOF
         state=$back updated=$now
       fi
     fi
-    # ("review" becomes "done" when you look: sidebar.sh seen, from tmux hooks.)
+    # ("review" becomes "done" when you answer it or mark it read: sidebar.sh read.)
     # A finished turn the judge says is not wrapped up: "follow up" while
-    # unread, "to do" once you have looked at it.
+    # unread, "to do" once read.
     disp=$state
     if [ "$verdict" = followup ]; then
       case "$state" in review) disp=followup ;; done) disp=todo ;; esac
@@ -378,7 +380,8 @@ EOF
       printf -v ri '%2s' "$ridx"
       pad_ $gap
       line "${lead}${GREY}${ri} ${ran}${R}${P}${st}"
-      [ "$row" -le "$height" ] && map="$map $((row - 1))=d:$twin"
+      # r: like d:, and its status label (at the end) can be clicked.
+      [ "$row" -le "$height" ] && map="$map $((row - 1))=r:$twin"
       # Why it needs you, when it does.
       if [ -n "$rnote" ] && [ "$spare" -gt 0 ]; then
         case "$rstate" in review|followup|todo|needs)
@@ -418,6 +421,7 @@ $k1
 $KEYS
 EOF
   line ""
+  line " ${GREY}☐ or double-click: mark read${R}"
   line " ${GREY}Right-click a window for more${R}"
 
   # No newline after the last row (it would scroll the pane), then clear the

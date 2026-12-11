@@ -49,6 +49,13 @@ if tmux list-sessions >/dev/null 2>&1; then
   if [ -f "$HOME/.tmux/sidebar/right-click.conf" ]; then
     tmux source-file "$HOME/.tmux/sidebar/right-click.conf" 2>/dev/null || true
   fi
+  # Double-click too, and prefix u if it is ours.
+  if [ -f "$HOME/.tmux/sidebar/double-click.conf" ]; then
+    tmux source-file "$HOME/.tmux/sidebar/double-click.conf" 2>/dev/null || true
+  fi
+  case "$(tmux list-keys -T prefix u 2>/dev/null)" in
+    *sidebar.sh*) tmux unbind-key -T prefix u 2>/dev/null || true ;;
+  esac
   tmux unbind-key -n MouseDragEnd1Border 2>/dev/null || true
   # One string, so both commands go into the binding (a bare \; would run
   # send-keys -M right away, which fails outside a mouse event).

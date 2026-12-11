@@ -10,13 +10,21 @@
 #   sidebar.sh cleanup                close windows left with only a sidebar
 #   sidebar.sh width +N|-N|N          change the sidebar width everywhere
 #   sidebar.sh dragged <window>       keep the width the user dragged to
-#   sidebar.sh seen                   windows people are looking at count as
-#                                     reviewed ("review" becomes "done")
+#   sidebar.sh seen                   redraw the sidebars on screen (and, only
+#                                     with @claude_sidebar_read_on_view on,
+#                                     mark what you look at as read)
 #   sidebar.sh sort [index|attention|toggle|load]  window order in the list
 #   sidebar.sh search <client>        open the prompt search popup
 #   sidebar.sh act <what> <client>    a right-click menu choice (menu.conf)
 #   sidebar.sh move <window> up|down|top           reorder windows
-#   sidebar.sh reviewed <window>|all  mark as reviewed without visiting
+#   sidebar.sh read <window>|all      mark as read ("review" becomes "done");
+#                                     "reviewed" is the same
+#   sidebar.sh unread <window>        mark a finished window unread again
+#   sidebar.sh toggle-read <window> [client]  read <-> unread (prefix u)
+#   sidebar.sh dblclick <client>      double-click on a row: mark the window
+#                                     the click went to as read
+#   sidebar.sh save-double-click      keep tmux's own double-click elsewhere
+#   sidebar.sh read-key               bind prefix u, unless it is yours
 #   sidebar.sh save-right-click       keep tmux's own right-click elsewhere
 #   sidebar.sh wrapped <window>       mark a follow-up as wrapped up
 #   sidebar.sh judge on|off|toggle|load   the AI wrapped-up / follow-up check (off by default)
@@ -50,8 +58,9 @@ JUDGE_FILE="$HOME/.tmux/claude-sidebar-judge"
 STALE_FILE="$HOME/.tmux/claude-sidebar-stale-days"
 # How to start Claude Code, if not plain `claude` (set in the inbox: C).
 CMD_FILE="$HOME/.tmux/claude-sidebar-command"
-# tmux's own right-click binding, used outside the sidebar.
+# tmux's own right-click and double-click bindings, used outside the sidebar.
 RC_FILE="$DIR/right-click.conf"
+DC_FILE="$DIR/double-click.conf"
 DEFAULT_WIDTH=40
 MIN_WIDTH=24
 MAX_WIDTH=80
@@ -148,11 +157,19 @@ click() {
   for item in $map; do
     case "$item" in "$y="*) act="${item#*=}"; break ;; esac
   done
+  # A double-click (dblclick) marks read the window this click went to, and
+  # only that: every click overwrites it.
+  tmux set-option -g @sidebar_last_click "" 2>/dev/null
   case "$act" in
     w:*)
       win="${act#w:}"
       pw=$(tmux display-message -p -t "$pane" '#{pane_width}')
-      if [ "$x" -ge $((pw - 3)) ]; then
+      # The status label (11 columns, as render.sh draws the row).
+      namew=$((pw - 23)); [ "$namew" -lt 4 ] && namew=4
+      if [ "$x" -ge $((5 + namew)) ] && [ "$x" -le $((15 + namew)) ] && is_unread "$win"; then
+        # "◆ unread ☐": the box marks it read, without going there.
+        read_win "$win"
+      elif [ "$x" -ge $((pw - 3)) ]; then
         # The × column: close the window, which hangs up every process in it.
         # Ask first so a misclick can't kill a running Claude session.
         name=$(tmux display-message -p -t "$win" '#{window_name}' | sed 's/#/##/g')
@@ -161,11 +178,24 @@ click() {
           "kill-window -t $win"
       else
         tmux select-window -t "$win"
+        clicked "$client" "$win"
+      fi ;;
+    r:*)
+      # A scheduled run's line: its status label is at the end, and "◆
+      # unread ☐" there marks it read; anywhere else goes to that window.
+      win="${act#r:}"
+      pw=$(tmux display-message -p -t "$pane" '#{pane_width}')
+      if [ "$x" -ge $((pw - 13)) ] && is_unread "$win"; then
+        read_win "$win"
+      else
+        tmux switch-client -c "$client" -t "$win"
+        clicked "$client" "$win"
       fi ;;
     d:*)
-      # The line under a window row, or a scheduled run: go to that window
-      # (it may be in another session).
-      tmux switch-client -c "$client" -t "${act#d:}" ;;
+      # The line under a scheduled run: go to that window (it may be in
+      # another session).
+      tmux switch-client -c "$client" -t "${act#d:}"
+      clicked "$client" "${act#d:}" ;;
     t:add) sched "$client" add ;;
     s:*) sched "$client" "${act#s:}" ;;
     b:)
@@ -226,14 +256,19 @@ cleanup() {
   resize
 }
 
-# Windows that someone is looking at (current window of a session shown by a
-# focused client) have been reviewed: "review" becomes "done".
+# You switched windows or came back to the terminal: redraw what is on screen.
+# Looking at a window does not mark it read: only your next prompt there, or
+# marking it read yourself (the ☐ in its row, a double-click, the right-click
+# menu, prefix u) does. With @claude_sidebar_read_on_view on, looking does, as
+# it used to: the window a focused client shows goes from "review" to "done".
 seen() {
-  tmux list-clients -F '#{client_flags} #{window_id} #{@claude_state}' 2>/dev/null |
-    while read -r flags win state; do
-      case "$flags" in *focused*) ;; *) continue ;; esac
-      [ "$state" = review ] && tmux set -w -t "$win" @claude_state done
-    done
+  if [ "$(tmux show-option -gqv @claude_sidebar_read_on_view)" = on ]; then
+    tmux list-clients -F '#{client_flags} #{window_id} #{@claude_state}' 2>/dev/null |
+      while read -r flags win state; do
+        case "$flags" in *focused*) ;; *) continue ;; esac
+        [ "$state" = review ] && tmux set -w -t "$win" @claude_state done
+      done
+  fi
   wake
   return 0
 }
@@ -247,17 +282,73 @@ wake() {
   return 0
 }
 
+is_unread() {
+  [ "$(tmux display -p -t "$1" '#{@claude_state}' 2>/dev/null)" = review ]
+}
+
+# Mark as read: "review" (unread) becomes "done". The time it changed stays,
+# so the list does not reorder under the mouse beyond leaving the unread group.
+read_win() {
+  is_unread "$1" && tmux set -w -t "$1" @claude_state done
+  wake
+  return 0
+}
+
 reviewed() {
   if [ "$1" = all ]; then
     tmux list-windows -a -F '#{window_id} #{@claude_state}' 2>/dev/null |
       while read -r win state; do
         [ "$state" = review ] && tmux set -w -t "$win" @claude_state done
       done
+    wake
   else
-    [ "$(tmux display -p -t "$1" '#{@claude_state}')" = review ] &&
-      tmux set -w -t "$1" @claude_state done
+    read_win "$1"
   fi
   return 0
+}
+
+# Back to unread, to come back to: only a finished turn ("done").
+unread_win() {
+  [ "$(tmux display -p -t "$1" '#{@claude_state}' 2>/dev/null)" = done ] &&
+    tmux set -w -t "$1" @claude_state review
+  wake
+  return 0
+}
+
+# prefix u: read <-> unread for the window you are in.
+toggle_read() {
+  win="$1" client="$2"
+  case "$(tmux display -p -t "$win" '#{@claude_state}' 2>/dev/null)" in
+    review) read_win "$win"; msg="Marked as read" ;;
+    done) unread_win "$win"; msg="Marked as unread" ;;
+    working) msg="Claude is still working here" ;;
+    needs) msg="Claude needs you here: answer it" ;;
+    *) msg="Nothing to mark as read here" ;;
+  esac
+  if [ -n "$client" ]; then tmux display-message -c "$client" "$msg"
+  else tmux display-message "$msg"; fi
+  return 0
+}
+
+# A click that went to a window: noted for a double-click that follows.
+clicked() {
+  tmux set-option -g @sidebar_last_click "$1|$2|$(date +%s)" 2>/dev/null
+}
+
+# tmux sends DoubleClick1Pane after the second click (and the first click has
+# already switched windows, so the row under the mouse may now be another
+# window's): mark read the window that click went to, if it was just now.
+dblclick() {
+  client="$1"
+  last=$(tmux show-option -gqv @sidebar_last_click)
+  [ -n "$last" ] || return 0
+  lc=${last%%|*} rest=${last#*|}
+  win=${rest%%|*} at=${rest#*|}
+  [ "$lc" = "$client" ] || return 0
+  case "$at" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(date +%s) - at )) -le 2 ] || return 0
+  tmux set-option -g @sidebar_last_click "" 2>/dev/null
+  read_win "$win"
 }
 
 # You have dealt with it: no longer "follow up" (and no longer "review").
@@ -498,8 +589,9 @@ act() {
   tmux display -p -t "$win" '#{window_id}' >/dev/null 2>&1 || return 0
   case "$what" in
     select) tmux switch-client -c "$client" -t "$win" ;;
-    reviewed) reviewed "$win" ;;
-    reviewed-all) reviewed all ;;
+    reviewed|read) reviewed "$win" ;;
+    reviewed-all|read-all) reviewed all ;;
+    unread) unread_win "$win" ;;
     wrapped) wrapped "$win" ;;
     wrapped-all) wrapped all ;;
     up|down|top) move "$win" "$what" ;;
@@ -579,7 +671,8 @@ save_right_click() {
     "") echo "unbind-key -T root MouseDown3Pane" > "$RC_FILE" ;;
     *) printf '%s\n' "$cur" > "$RC_FILE" ;;
   esac
-  orig=$(sed -n '1s/^bind-key  *-T root  *MouseDown3Pane  *//p' "$RC_FILE" 2>/dev/null)
+  # (list-keys writes a separator as "\;", which a { } block does not take.)
+  orig=$(sed -n '1s/^bind-key  *-T root  *MouseDown3Pane  *//p' "$RC_FILE" 2>/dev/null | sed 's/ \\; / ; /g')
   [ -n "$orig" ] || orig="select-pane -t = ; send-keys -M"
   # The saved binding is tmux command syntax, so it is pasted into a file
   # that tmux reads, rather than passed through the shell.
@@ -587,6 +680,40 @@ save_right_click() {
   { cat "$DIR/menu.conf"; printf '  %s\n}\n' "$orig"; } > "$tmp"
   tmux source-file "$tmp"
   rm -f "$tmp"
+  return 0
+}
+
+# The same for a double-click: on a sidebar row it marks the window read
+# (dblclick); elsewhere it does what it did before (tmux: select a word).
+save_double_click() {
+  cur=$(tmux list-keys -T root DoubleClick1Pane 2>/dev/null)
+  case "$cur" in
+    *sidebar.sh*) ;;                       # ours already (a reload)
+    "") echo "unbind-key -T root DoubleClick1Pane" > "$DC_FILE" ;;
+    *) printf '%s\n' "$cur" > "$DC_FILE" ;;
+  esac
+  orig=$(sed -n '1s/^bind-key  *-T root  *DoubleClick1Pane  *//p' "$DC_FILE" 2>/dev/null | sed 's/ \\; / ; /g')
+  [ -n "$orig" ] || orig="select-pane -t ="
+  tmp="$DIR/.double-click.$$"
+  {
+    echo "bind-key -T root DoubleClick1Pane if-shell -F -t = '#{@sidebar}' {"
+    echo "  run-shell -b '~/.tmux/sidebar/sidebar.sh dblclick #{q:client_name}'"
+    echo "} {"
+    printf '  %s\n}\n' "$orig"
+  } > "$tmp"
+  tmux source-file "$tmp" 2>/dev/null ||
+    tmux bind-key -T root DoubleClick1Pane if-shell -F -t = '#{@sidebar}' \
+      "run-shell -b \"'$DIR/sidebar.sh' dblclick #{q:client_name}\"" "select-pane -t ="
+  rm -f "$tmp"
+  return 0
+}
+
+# prefix u: mark the window you are in read (or unread again). Only if u is
+# not bound to something of yours (tmux leaves it unbound).
+read_key() {
+  cur=$(tmux list-keys -T prefix u 2>/dev/null)
+  case "$cur" in ''|*sidebar.sh*) ;; *) return 0 ;; esac
+  tmux bind-key -T prefix u run-shell -b "'$DIR/sidebar.sh' toggle-read #{q:window_id} #{q:client_name}"
   return 0
 }
 
@@ -607,7 +734,12 @@ case "$cmd" in
   search) search "$@" ;;
   act) act "$@" ;;
   move) move "$@" ;;
-  reviewed) reviewed "$@" ;;
+  reviewed|read) reviewed "$@" ;;
+  unread) unread_win "$@" ;;
+  toggle-read) toggle_read "$@" ;;
+  dblclick) dblclick "$@" ;;
+  save-double-click) save_double_click ;;
+  read-key) read_key ;;
   save-right-click) save_right_click ;;
   wrapped) wrapped "$@" ;;
   judge) judge "${1:-toggle}" ;;
@@ -618,6 +750,6 @@ case "$cmd" in
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
   command) claude_command "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|reviewed|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows|command" >&2; exit 2 ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows|command" >&2; exit 2 ;;
 esac
 exit 0

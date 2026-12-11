@@ -3,8 +3,8 @@
 A window list on the left of every tmux window, for running several Claude Code
 sessions side by side (one tmux window per git worktree). Each row shows what
 that session is doing, so you can see which one is waiting for you: the ones
-that need you are at the top, a finished turn stays yellow until you have
-looked at it, and an optional AI check tells you whether the work is wrapped up or you
+that need you are at the top, a finished turn stays yellow until you answer
+it or check it off, and an optional AI check tells you whether the work is wrapped up or you
 should come back to it. Scheduled tasks run a prompt or skill for you on a
 cadence ("wrap up the day at 5:30", "are my PRs rebased?").
 
@@ -24,8 +24,9 @@ From the top:
 - **Status**, one of four, in this order:
   - `! needs you` (bold yellow): Claude is stopped at a permission prompt or
     a question.
-  - `◆ unread` (yellow): Claude finished since you last looked.
-  - `↩ to do` (magenta): you have looked, and Claude is waiting on your
+  - `◆ unread ☐` (yellow): Claude finished, and you have not answered it
+    or marked it read yet. Click the `☐` to mark it read.
+  - `↩ to do` (magenta): you have read it, and Claude is waiting on your
     answer or decision (see "Wrapped up, or come back to it?" below).
   - `● working` (blue): Claude is busy.
   - No label: nothing is needed from you (finished and read, or not started).
@@ -38,8 +39,8 @@ From the top:
   (or `Ctrl-b I`) opens it.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
-  you). Click a task to manage it, a run line to go to that window, or
-  `[+ add]` to add one.
+  you). Click a task to manage it, a run line to go to that window (its
+  `☐` marks the run read), or `[+ add]` to add one.
 - **Keys**: the tmux keys you use most. Click one, or press `Ctrl-b` and
   then the key.
 
@@ -49,13 +50,22 @@ From the top:
 
 - **Status per window**: `working` after you send a prompt, `needs you` when
   Claude asks for permission or asks you a question, `unread` when it
-  finishes while you are elsewhere, then no label once you have looked (or
-  `to do` if it is waiting on you).
-- **Unread until you look**: a turn that ends in a window you are not looking
-  at shows `◆ unread` and turns its tab in the status bar yellow. Switching to
-  the window marks it read. "Looking" means it is the current window and the
-  terminal has focus, so a turn that ends while you are in another app also
-  waits for you.
+  finishes, then no label once you have read it (or `to do` if it is
+  waiting on you).
+- **Unread until you deal with it**: a turn that ends shows `◆ unread ☐` and
+  turns its tab in the status bar yellow, even in the window you are looking
+  at. Looking at it does not mark it read; only these do:
+  - **answering it**: your next prompt in that window (or `/clear`);
+  - **checking it off**: click the `☐` in its row (you stay where you are),
+    double-click its row (goes there and marks it read), right-click it and
+    choose "Mark as read" ("Mark all as read" for every window), or press
+    `Ctrl-b u` in the window.
+
+  `Ctrl-b u` on a read window, or "Mark as unread" in the right-click menu,
+  makes it unread again, to come back to. `Ctrl-b u` is only bound if you
+  have not bound `u` yourself. To have windows marked read when you look at
+  them instead (the current window, with the terminal focused), put
+  `set -g @claude_sidebar_read_on_view on` in `~/.tmux.conf`.
 - **Wrapped up, or come back to it?** Off by default, since nothing in the
   sidebar runs Claude unless you ask: turn it on from the right-click menu
   or with `~/.tmux/sidebar/sidebar.sh judge on`. Then, when a turn ends, a
@@ -63,7 +73,7 @@ From the top:
   your last prompt and Claude's final message and decides. Only a turn that
   cannot go on without you counts: Claude needs an answer or decision, hit a
   blocker or error, or left part of the request undone. An optional offer at
-  the end ("Want me to also open a PR?") does not. Once you have looked at
+  the end ("Want me to also open a PR?") does not. Once you have read
   such a turn it shows `↩ to do` until you send another prompt or right-click
   it and choose "Mark as wrapped up" ("Mark all to-dos done" clears them
   all). It costs one small Haiku request per
@@ -260,18 +270,21 @@ From the top:
     tmux is not running or the computer sleeps. A run less than 2 hours late
     starts when it can; an older one is skipped and shown as "missed". A run
     that is due while the last one is still working is skipped.
-  - **Clean-up**: run windows that are done, have been looked at, are not a
+  - **Clean-up**: run windows that are done, have been read, are not a
     task's latest run and have not changed for a day are closed.
   - Tasks are kept in `~/.tmux/claude-sidebar-schedules.json` (uninstall
     leaves this file). From a shell: `~/.tmux/sidebar/sched.py add|run|pause|
     resume|delete|list|parse`.
-- **Right-click a window row** for a menu: switch to it, mark it reviewed or
-  wrapped up (or all reviewed), move it up, down or to the top (this changes
+- **Right-click a window row** for a menu: switch to it, mark it read (or
+  unread again) or wrapped up (or all read), move it up, down or to the top (this changes
   the tmux window numbers), rename or close it, close every window listed
   below it (a quick clean-up: it asks first, says how many are still
   working, and never closes the window you are on), and turn the AI check
   on or off. Right-click elsewhere still shows tmux's own menu.
-- **Click a window row** to switch to it. **Click a key row** to do the same as
+- **Click a window row** to switch to it (it stays unread); click its `☐` to
+  mark it read without going there, or double-click the row to go there and
+  mark it read. Double-clicking elsewhere still selects a word, as tmux
+  does. **Click a key row** to do the same as
   typing `Ctrl-b` and that key. Clicking the sidebar never moves keyboard focus
   into it.
 - **Close stale windows**: click `[× close N stale (1d+)]` under the window
@@ -318,7 +331,8 @@ Right-click on a window row:
 ![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn on the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
-`Ctrl-b I`, `Ctrl-b F` and `Ctrl-b T`.
+`Ctrl-b I`, `Ctrl-b F`, `Ctrl-b T` and `Ctrl-b u` (`u` is unbound in tmux;
+it is left alone if you bound it).
 
 Clicking `×` on the "Review cache PR" row shows this prompt at the bottom.
 `y` closes the window, `n` keeps it:
@@ -447,7 +461,7 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
   | UserPromptSubmit | working |
   | PermissionRequest, Notification (permission_prompt, elicitation_dialog) | needs |
   | PostToolUse, PostToolUseFailure, PermissionDenied | working |
-  | Stop | review, or done if you are looking at the window |
+  | Stop | review (unread; done if you are looking at the window and turned on `@claude_sidebar_read_on_view`) |
   | StopFailure | the same, and always "follow up" |
   | SessionEnd | (cleared) |
 
@@ -456,9 +470,13 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
 - After Stop, `judge.py` runs in the background and sets `@claude_verdict`
   (`wrapped` or `followup`) and `@claude_note`. A verdict for a turn that a
   newer prompt has replaced is dropped.
-- tmux hooks (`session-window-changed`, `client-session-changed`,
-  `client-focus-in`, `client-attached`) mark as read (`review` becomes `done`) the
-  window a focused client is showing. On the first two, tmux itself also
+- `review` becomes `done` (read) only when you mark it read (`sidebar.sh read
+  <window>|all`, from the `☐`, a double-click, the menu or `Ctrl-b u`;
+  `sidebar.sh unread <window>` undoes it); your next prompt makes it
+  `working`. tmux hooks (`session-window-changed`, `client-session-changed`,
+  `client-focus-in`, `client-attached`) redraw the sidebars, and with
+  `@claude_sidebar_read_on_view on` also mark read the window a focused client
+  is showing. On the first two, tmux itself also
   unzooms the window you switched to (no shell, so nothing lags behind you)
   and `sidebar.sh ensure` puts its sidebar back if it is missing.
 - `sched.py daemon` is started by the tmux config, once per tmux server (a

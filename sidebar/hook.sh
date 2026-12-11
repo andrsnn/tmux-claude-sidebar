@@ -3,6 +3,8 @@
 #   hook.sh <event> <claude pid>
 # Records the session's state on its tmux window:
 #   @claude_state       idle | working | needs | review | done
+#                       (review is "unread": it stays until your next prompt
+#                       or until you mark it read, see sidebar.sh read)
 #   @claude_updated     when the state last changed (epoch seconds)
 #   @claude_pid         the Claude Code process, to notice when it is gone
 #   @claude_pane        the pane Claude Code runs in
@@ -67,7 +69,11 @@ set_state() {
 # Is someone looking at this window right now? True when it is the current
 # window of its session and a client showing that session has focus (tmux
 # clears "focused" when the terminal loses focus, if the terminal reports it).
+# Only asked with @claude_sidebar_read_on_view on: otherwise a finished turn
+# is unread even in the window you are looking at, until you answer it or
+# mark it read.
 viewed() {
+  [ "$(tmux show-option -gqv @claude_sidebar_read_on_view)" = on ] || return 1
   info=$(tmux display -p -t "$p" '#{session_id} #{window_active}' 2>/dev/null) || return 1
   sess=${info% *} active=${info##* }
   [ "$active" = 1 ] || return 1

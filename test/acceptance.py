@@ -129,6 +129,12 @@ class Client:
         self.send("\x1b[<0;%d;%dM" % (x + 1, y + 1))
         self.send("\x1b[<0;%d;%dm" % (x + 1, y + 1))
 
+    def dblclick(self, x, y):
+        """A double-click: both clicks in one write, well inside tmux's 300 ms."""
+        one = "\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x + 1, y + 1, x + 1, y + 1)
+        os.write(self.fd, (one + one).encode())
+        time.sleep(0.15)
+
     def close(self):
         self.alive = False
         try:
@@ -570,7 +576,7 @@ def attention_checks(c, W, ec):
     pa, pb, pc = main_pane(a), main_pane(b), main_pane(cur)
     an = names[1]
 
-    # A finished background window: review (yellow) until you look at it.
+    # A finished window: unread (yellow) until you answer it or mark it read.
     run_hook(pa, "prompt", {"prompt": "tidy   the README\nand fix links;"})
     check("review: prompt -> working", wait(lambda: fmt(a, "#{@claude_state}") == "working", 2.5),
           fmt(a, "#{@claude_state}"))
@@ -582,40 +588,122 @@ def attention_checks(c, W, ec):
     run_hook(pa, "done")
     check("review: Stop in a background window -> review",
           wait(lambda: fmt(a, "#{@claude_state}") == "review", 2.5), fmt(a, "#{@claude_state}"))
-    check("review: sidebar shows ◆ unread",
-          wait(lambda: any(" %s " % an in l and "◆ unread" in l for l in sidebar_lines()), 3))
+    check("review: sidebar shows ◆ unread with a box to check",
+          wait(lambda: any(" %s " % an in l and "◆ unread ☐" in l for l in sidebar_lines()), 3),
+          "\n".join(sidebar_lines()))
     drawn = lambda w: fmt(w, "#{E:window-status-format}").lower()
     check("review: its tab is drawn yellow", "bg=#f9e2af" in drawn(a), drawn(a))
     check("review: a quiet window's tab is not yellow", "#f9e2af" not in drawn(ws[3]), drawn(ws[3]))
+    check("rows: the age column lines up with the × (unread row)",
+          all(l.rstrip().endswith("×") for l in sidebar_lines() if " %s " % an in l))
     tmux("select-window", "-t", a)
-    check("review: switching to it marks it done",
+    wait(lambda: current_window() == a, 3)
+    time.sleep(1.5)
+    check("unread: switching to it does not mark it read", fmt(a, "#{@claude_state}") == "review",
+          fmt(a, "#{@claude_state}"))
+    c.send("\x1b[O")
+    c.send("\x1b[I")
+    time.sleep(1)
+    check("unread: nor does coming back to the terminal", fmt(a, "#{@claude_state}") == "review",
+          fmt(a, "#{@claude_state}"))
+    # The box marks it read (column W - 9: the ☐ of "◆ unread ☐").
+    box = W - 9
+    y = wait(lambda: name_rows([an])[0])
+    check("unread: the ☐ is where a click looks for it", sidebar_lines()[y][box] == "☐", sidebar_lines()[y])
+    c.click(box, y)
+    check("unread: clicking its ☐ marks it read",
           wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
     check("review: then it is quiet (no label, still the age)",
           wait(lambda: any(" %s " % an in l and "◆" not in l and "<1m ×" in l for l in sidebar_lines()), 3),
           "\n".join(sidebar_lines()))
     check("rows: the age column lines up with the ×",
           all(l.rstrip().endswith("×") for l in sidebar_lines() if " %s " % an in l))
+    # prefix u: unread again, to come back to; again: read.
+    c.prefix("u")
+    check("unread: prefix u makes a read window unread again",
+          wait(lambda: fmt(a, "#{@claude_state}") == "review", 3), fmt(a, "#{@claude_state}"))
+    c.prefix("u")
+    check("unread: prefix u again marks it read",
+          wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
+    check("unread: prefix u is the sidebar's (tmux leaves u unbound)",
+          "toggle-read" in tmux("list-keys", "-T", "prefix", "u"))
     tmux("select-window", "-t", cur)
+    wait(lambda: current_window() == cur, 3)
 
-    # Finishing in the window you are looking at is done straight away.
+    # Finishing in the window you are looking at is unread too...
     run_hook(pc, "prompt", {"prompt": "x"})
     run_hook(pc, "done")
-    check("review: Stop in the window you are looking at -> done",
-          wait(lambda: fmt(cur, "#{@claude_state}") == "done", 2.5), fmt(cur, "#{@claude_state}"))
-    # ...unless the terminal has lost focus (you are in another app).
-    c.send("\x1b[O")
-    check("focus: tmux sees the terminal lose focus",
-          wait(lambda: "focused" not in tmux("list-clients", "-F", "#{client_flags}"), 2),
-          tmux("list-clients", "-F", "#{client_flags}"))
-    run_hook(pc, "prompt", {"prompt": "y"})
-    run_hook(pc, "done")
-    check("focus: Stop while the terminal is in the background -> review",
+    check("unread: Stop in the window you are looking at -> review (unread)",
           wait(lambda: fmt(cur, "#{@claude_state}") == "review", 2.5), fmt(cur, "#{@claude_state}"))
-    time.sleep(1.5)
-    check("focus: stays review while you are away", fmt(cur, "#{@claude_state}") == "review")
-    c.send("\x1b[I")
-    check("focus: coming back to the terminal marks it done",
-          wait(lambda: fmt(cur, "#{@claude_state}") == "done", 3), fmt(cur, "#{@claude_state}"))
+    # ...until you answer it: your next prompt.
+    run_hook(pc, "prompt", {"prompt": "and the tests?"})
+    check("unread: answering it (your next prompt) clears it",
+          wait(lambda: fmt(cur, "#{@claude_state}") == "working", 2.5), fmt(cur, "#{@claude_state}"))
+    run_hook(pc, "done")
+    wait(lambda: fmt(cur, "#{@claude_state}") == "review", 2.5)
+
+    # The box on a background window's row marks it read without going there.
+    run_hook(pa, "prompt", {"prompt": "again"})
+    run_hook(pa, "done")
+    wait(lambda: fmt(a, "#{@claude_state}") == "review", 2.5)
+    y = wait(lambda: name_rows([an])[0] is not None and "◆ unread ☐" in sidebar_lines()[name_rows([an])[0]]
+             and name_rows([an])[0])
+    c.click(box, y)
+    check("unread: the ☐ of another window marks it read",
+          wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
+    check("unread: ...and you stay where you are", current_window() == cur, current_window())
+    check("unread: ...which is still unread", fmt(cur, "#{@claude_state}") == "review")
+
+    # A single click on the row (not the box) goes there and leaves it unread;
+    # a double-click goes there and marks it read.
+    run_hook(pa, "prompt", {"prompt": "once more"})
+    run_hook(pa, "done")
+    wait(lambda: fmt(a, "#{@claude_state}") == "review", 2.5)
+    y = wait(lambda: name_rows([an])[0])
+    c.click(8, y)
+    check("unread: a click on its name goes there", wait(lambda: current_window() == a, 3), current_window())
+    time.sleep(1)
+    check("unread: ...and leaves it unread", fmt(a, "#{@claude_state}") == "review", fmt(a, "#{@claude_state}"))
+    tmux("select-window", "-t", cur)
+    wait(lambda: current_window() == cur, 3)
+    time.sleep(2.5)                                   # well past the last click
+    y = wait(lambda: name_rows([an])[0])
+    c.dblclick(8, y)
+    check("unread: a double-click goes there", wait(lambda: current_window() == a, 3), current_window())
+    check("unread: ...and marks it read",
+          wait(lambda: fmt(a, "#{@claude_state}") == "done", 3), fmt(a, "#{@claude_state}"))
+    check("unread: ...and only that window", fmt(cur, "#{@claude_state}") == "review",
+          fmt(cur, "#{@claude_state}"))
+    check("unread: double-click elsewhere is still tmux's own",
+          "select-word" in tmux("list-keys", "-T", "root", "DoubleClick1Pane"),
+          tmux("list-keys", "-T", "root", "DoubleClick1Pane"))
+    tmux("select-window", "-t", cur)
+    wait(lambda: current_window() == cur, 3)
+    tmux("set", "-w", "-t", cur, "@claude_state", "done")
+
+    # @claude_sidebar_read_on_view on: the old way, looking marks it read.
+    tmux("set", "-g", "@claude_sidebar_read_on_view", "on")
+    try:
+        run_hook(pc, "prompt", {"prompt": "x"})
+        run_hook(pc, "done")
+        check("read_on_view: Stop in the window you are looking at -> done",
+              wait(lambda: fmt(cur, "#{@claude_state}") == "done", 2.5), fmt(cur, "#{@claude_state}"))
+        # ...unless the terminal has lost focus (you are in another app).
+        c.send("\x1b[O")
+        check("focus: tmux sees the terminal lose focus",
+              wait(lambda: "focused" not in tmux("list-clients", "-F", "#{client_flags}"), 2),
+              tmux("list-clients", "-F", "#{client_flags}"))
+        run_hook(pc, "prompt", {"prompt": "y"})
+        run_hook(pc, "done")
+        check("read_on_view: Stop while the terminal is in the background -> review",
+              wait(lambda: fmt(cur, "#{@claude_state}") == "review", 2.5), fmt(cur, "#{@claude_state}"))
+        time.sleep(1.5)
+        check("read_on_view: stays review while you are away", fmt(cur, "#{@claude_state}") == "review")
+        c.send("\x1b[I")
+        check("read_on_view: coming back to the terminal marks it done",
+              wait(lambda: fmt(cur, "#{@claude_state}") == "done", 3), fmt(cur, "#{@claude_state}"))
+    finally:
+        tmux("set", "-gu", "@claude_sidebar_read_on_view")
 
     # Order: needs you, then review, then the rest by most recently updated,
     # then windows without Claude Code.
@@ -752,11 +840,20 @@ def menu_checks(c, W):
         wait(lambda: "=review=" in tmux("show", "-pqv", "-t", sbp, "@sidebar_rows"), 3)
         y = wait(lambda: name_rows([name])[0])
         right_click(5, y)
-        check("menu: offers 'Mark as reviewed' on a review window",
-              wait(lambda: b"Mark as reviewed" in c.buf, 3), c.buf[-400:])
+        check("menu: offers 'Mark as read' on an unread window",
+              wait(lambda: b"Mark as read" in c.buf and b"Mark as unread" not in c.buf, 3), c.buf[-400:])
         c.send("r")
-        check("menu: marking reviewed -> done",
+        check("menu: marking read -> done",
               wait(lambda: fmt(target, "#{@claude_state}") == "done", 3), fmt(target, "#{@claude_state}"))
+        wait(lambda: "=done=" in tmux("show", "-pqv", "-t", sbp, "@sidebar_rows"), 3)
+        y = wait(lambda: name_rows([name])[0])
+        right_click(5, y)
+        check("menu: offers 'Mark as unread' on a read window",
+              wait(lambda: b"Mark as unread" in c.buf, 3), c.buf[-400:])
+        c.send("r")
+        check("menu: marking unread -> review",
+              wait(lambda: fmt(target, "#{@claude_state}") == "review", 3), fmt(target, "#{@claude_state}"))
+        tmux("set", "-w", "-t", target, "@claude_state", "done")
         # Close all below: the rows under the one you right-click, never the window you are on.
         extra = [tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", n_, "-t", "work:%d" % i_).strip()
                  for i_, n_ in ((90, "below-a"), (91, "below-b"), (92, "below-c"))]   # last in the list
@@ -901,11 +998,14 @@ def judge_checks(c, W):
           and not any("asks whether to open" in l for l in sidebar_lines()), "\n".join(sidebar_lines()))
     check("judge: an unread follow-up turns its tab yellow",
           "bg=#f9e2af" in fmt(t, "#{E:window-status-format}").lower())
-    check("judge: the menu still offers 'Mark as reviewed' for it",
+    check("judge: the menu still offers 'Mark as read' for it",
           wait(lambda: "=review=followup=" in tmux("show", "-pqv", "-t", sidebar_panes(cur)[0], "@sidebar_rows"), 3),
           tmux("show", "-pqv", "-t", sidebar_panes(cur)[0], "@sidebar_rows"))
     tmux("select-window", "-t", t)
-    check("judge: once you have looked, it is 'to do' (read, not done)",
+    time.sleep(1)
+    check("judge: looking at it leaves it unread", "◆ unread" in row(), "\n".join(sidebar_lines()))
+    subprocess.run([os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh"), "read", t], env=tmux_env())
+    check("judge: once read, it is 'to do' (read, not done)",
           wait(lambda: "↩ to do" in row() and "unread" not in row(), 3), "\n".join(sidebar_lines()))
     tmux("select-window", "-t", cur)
     other = [w for w in ws if w not in (t, cur)][-1]
@@ -1100,6 +1200,19 @@ def sched_checks(c, W):
         c.click(6, y)
         check("sched: clicking the run line goes to that window", wait(lambda: current_window() == rw, 3))
         tmux("select-window", "-t", cur)
+        wait(lambda: current_window() == cur, 3)
+        # Its "◆ unread ☐" (the end of the run line): the box marks it read.
+        tmux("set", "-w", "-t", rw, "@claude_state", "review")
+        runline = lambda: next((i for i, l in enumerate(lines())
+                                if ("%2s ran" % fmt(rw, "#{window_index}")) in l and "◆ unread ☐" in l), None)
+        y = wait(runline, 4)
+        check("sched: an unread run shows its box at the end of the run line",
+              y is not None and lines()[y][W - 4] == "☐", "\n".join(lines()))
+        if y is not None:
+            c.click(W - 4, y)
+        check("sched: clicking it marks the run read",
+              wait(lambda: fmt(rw, "#{@claude_state}") == "done", 3), fmt(rw, "#{@claude_state}"))
+        check("sched: ...without going there", current_window() == cur, current_window())
 
         # An always-new task starts fresh each run, replacing its finished
         # previous window...
