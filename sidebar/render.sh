@@ -119,7 +119,7 @@ c|new window|c
 &|close window|&
 u|mark read / unread|u
 U|mark unread|U
-I|inbox|I
+P|my PRs|P
 F|search prompts|F
 T|scheduled tasks|T
 d|detach|d
@@ -256,7 +256,7 @@ EOF
     done < "$schedf"
   fi
   nsched=$((2 + ntasks + nruns)); [ "$ntasks" = 0 ] && nsched=3
-  nsched=$((nsched + 2))          # and the INBOX line above it
+  nsched=$((nsched + 2))          # and the MY PRS line above it
 
   out="${ESC}[H"
   row=0
@@ -321,32 +321,36 @@ EOF
     [ "$row" -le "$height" ] && map="$map $((row - 1))=c:stale"
   fi
 
-  # INBOX: counts by priority from inbox.py's summary, [↻] refreshes.
+  # MY PRS: from prs.py's summary (it refreshes every few minutes); [↻]
+  # refreshes now, the rest opens the popup.
+  #   mine|approved|changes|review requests|assigned|state|refreshed at|error
   line ""
-  ibnew="" ibtodo="" ibp0="" ibst="" ibat="" ibsync=""
-  [ -f "$HOME/.tmux/claude-sidebar-inbox/summary.txt" ] &&
-    IFS='|' read -r ibnew ibtodo ibp0 ibst ibat ibsync < "$HOME/.tmux/claude-sidebar-inbox/summary.txt"
-  if [ "$ibst" = running ]; then
-    ibt="${ORANGE}↻ refreshing…${R}" ibn=13
-  elif [ "$ibst" = syncing ]; then
-    ibt="${ORANGE}⇅ syncing…${R}" ibn=10
-  elif [ -z "$ibat" ] && [ "${ibnew:-0}${ibtodo:-0}" = 00 ]; then
-    ibt="${GREY}press [↻] to fill${R}" ibn=17
+  prmine="" prok="" prch="" prrv="" pras="" prst="" prat="" prerr=""
+  [ -f "$HOME/.tmux/claude-sidebar-prs/summary.txt" ] &&
+    IFS='|' read -r prmine prok prch prrv pras prst prat prerr < "$HOME/.tmux/claude-sidebar-prs/summary.txt"
+  room=$((inner - 10 - 9))                 # " ⎇ MY PRS " and "[↻][open]"
+  if [ -z "$prat" ] && [ "$prst" = running ]; then
+    prt="${ORANGE}↻ loading…${R}" prn=10
+  elif [ -z "$prat" ] && [ -n "$prerr" ]; then
+    prt="${BRED}! gh not set up${R}" prn=15
+  elif [ -z "$prat" ]; then
+    prt="${GREY}press [↻]${R}" prn=9
   else
-    # "3 new · 12 to do": new ones to triage, and your list (red if urgent).
-    ibt="" ibn=0 ibtodo=${ibtodo:-0}
-    if [ "${ibnew:-0}" != 0 ]; then ibt="${YELLOW}${ibnew} new${R} ${GREY}·${R} "; ibn=$((${#ibnew} + 7)); fi
-    if [ "${ibp0:-0}" != 0 ]; then tc="$BRED"; else tc=""; fi
-    ibt="$ibt${tc}${ibtodo}${R} to do"
-    ibn=$((ibn + ${#ibtodo} + 6))
-    # "⇅2": changes waiting for a sync to your task tracker (S in the inbox).
-    if [ "${ibsync:-0}" != 0 ] && [ $((inner - 18 - ibn - 2 - ${#ibsync})) -ge 0 ]; then
-      ibt="$ibt ${GREY}⇅${ibsync}${R}"; ibn=$((ibn + 2 + ${#ibsync}))
-    fi
+    # "4 open ✓1 ✗1 · 2 review": yours, approved, changes requested, and
+    # how many ask for your review.
+    prmine=${prmine:-0}
+    prt="${prmine} open" prn=$((${#prmine} + 5))
+    add() { [ $((prn + $2)) -le "$room" ] && prt="$prt$1" && prn=$((prn + $2)); }
+    [ "${prok:-0}" != 0 ] && add " ${GREEN}✓${prok}${R}" $((2 + ${#prok}))
+    [ "${prch:-0}" != 0 ] && add " ${BRED}✗${prch}${R}" $((2 + ${#prch}))
+    [ "${prrv:-0}" != 0 ] && { add " ${GREY}·${R} ${YELLOW}${prrv} review${R}" $((10 + ${#prrv})) ||
+                               add " ${YELLOW}◆${prrv}${R}" $((2 + ${#prrv})); }
+    [ -n "$prerr" ] && add " ${BRED}!${R}" 2
+    [ "$prst" = running ] && add " ${ORANGE}↻${R}" 2
   fi
-  pad_ $((inner - 9 - 9 - ibn))
-  line " ${CYAN}▤ INBOX${R} ${ibt}${P}${GREY}[${R}↻${GREY}][${R}open${GREY}]${R}"
-  [ "$row" -le "$height" ] && map="$map $((row - 1))=i:"
+  pad_ $((room - prn))
+  line " ${CYAN}⎇ MY PRS${R} ${prt}${P}${GREY}[${R}↻${GREY}][${R}open${GREY}]${R}"
+  [ "$row" -le "$height" ] && map="$map $((row - 1))=p:"
 
   # SCHEDULED: each task, when it runs next, and how its last run went.
   line ""

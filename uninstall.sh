@@ -36,15 +36,18 @@ if tmux list-sessions >/dev/null 2>&1; then
   tmux unbind-key S 2>/dev/null || true
   tmux unbind-key F 2>/dev/null || true
   tmux unbind-key T 2>/dev/null || true
-  tmux unbind-key I 2>/dev/null || true
-  [ -f "$HOME/.tmux/sidebar/inbox.py" ] && python3 -I "$HOME/.tmux/sidebar/inbox.py" cancel 2>/dev/null || true
+  tmux unbind-key P 2>/dev/null || true
+  case "$(tmux list-keys -T prefix I 2>/dev/null)" in
+    *sidebar.sh*) tmux unbind-key I 2>/dev/null || true ;;
+  esac
+  for i in 70 71 72 73 74 75; do tmux set -gu "update-environment[$i]" 2>/dev/null || true; done
   # prefix 1-9: your own bindings, if "jump to list rows" was on.
   if [ "$(tmux show-option -gqv @claude_sidebar_keys)" = position ] &&
      [ -f "$HOME/.tmux/sidebar/digit-keys.conf" ]; then
     tmux source-file "$HOME/.tmux/sidebar/digit-keys.conf" 2>/dev/null || true
   fi
   tmux set-option -gu @claude_sidebar_keys 2>/dev/null || true
-  tmux set-option -gu @claude_sidebar_command 2>/dev/null || true
+  tmux set-option -gu @claude_sidebar_command 2>/dev/null || true   # from the old inbox
   # Right-click: the binding that was there before install.
   if [ -f "$HOME/.tmux/sidebar/right-click.conf" ]; then
     tmux source-file "$HOME/.tmux/sidebar/right-click.conf" 2>/dev/null || true
@@ -82,7 +85,9 @@ rm -f "$HOME/.tmux/claude-sidebar-width" "$HOME/.tmux/claude-sidebar-sort" \
       "$HOME/.tmux/claude-sidebar-judge" "$HOME/.tmux/claude-sidebar-keys" \
       "$HOME/.tmux/claude-sidebar-stale-days" "$HOME/.tmux/claude-sidebar-command" \
       "$HOME"/.tmux/claude-sidebar-sched-*
-# The inbox's copy of your items goes; what you told it is kept.
+# MY PRS's copy of your pull requests goes.
+rm -rf "$HOME/.tmux/claude-sidebar-prs"
+# So does what the old inbox fetched (what you told it is kept).
 rm -f "$HOME/.tmux/claude-sidebar-inbox/items.json" "$HOME/.tmux/claude-sidebar-inbox/summary.txt" \
       "$HOME/.tmux/claude-sidebar-inbox/status.json" "$HOME/.tmux/claude-sidebar-inbox/chat.json" \
       "$HOME/.tmux/claude-sidebar-inbox/servers.json" "$HOME/.tmux/claude-sidebar-inbox/refresh.log" \

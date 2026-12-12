@@ -676,11 +676,15 @@ def tick(key, now=None):
             set_note(key, task["id"], str(e)[:60])
     cleanup(key, tasks, now)
     write_summary(key, tasks, now)
-    # The inbox can refresh by itself too (off unless you ask for it).
-    inbox = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbox.py")
-    if os.path.exists(inbox):
-        subprocess.run([sys.executable, "-I", inbox, "auto"], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    # MY PRS refreshes itself every few minutes (prs.py auto: quick, it only
+    # starts a refresh in the background when one is due).
+    prs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prs.py")
+    if os.path.exists(prs):
+        try:
+            subprocess.run([sys.executable, "-I", prs, "auto"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def cleanup(key, tasks, now):

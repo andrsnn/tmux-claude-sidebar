@@ -8,7 +8,7 @@ it or check it off, and an optional AI check tells you whether the work is wrapp
 should come back to it. Scheduled tasks run a prompt or skill for you on a
 cadence ("wrap up the day at 5:30", "are my PRs rebased?").
 
-![The sidebar next to a terminal, with made-up windows: one needs you, two finished turns are unread, one waits for you to come back to it, one is working, the rest are done or idle; below, the inbox line and the scheduled tasks.](docs/screenshot.png)
+![The sidebar next to a terminal, with made-up windows: one needs you, two finished turns are unread, one waits for you to come back to it, one is working, the rest are done or idle; below, the inbox line (now MY PRS) and the scheduled tasks.](docs/screenshot.png)
 
 ## What the sidebar shows
 
@@ -33,10 +33,9 @@ From the top:
 - **`[× close N stale (1d+)]`**, under the list when any window's status has
   not changed for a day or more. Click it to close those windows (it asks
   first).
-- **▤ INBOX**: how many new things wait to be triaged and how long your
-  to-do list is (red when something urgent is on it), and `⇅N` when N
-  changes wait for a sync to your task tracker. `[↻]` refreshes, `[open]`
-  (or `Ctrl-b I`) opens it.
+- **⎇ MY PRS**: how many pull requests you have open, how many are
+  approved (`✓`) and have changes requested (`✗`), and how many ask for your
+  review. `[↻]` refreshes, `[open]` (or `Ctrl-b P`) opens the list.
 - **↻ SCHEDULED**: your scheduled tasks, each with its next run, and under
   it the window it last ran in with that run's status (and why, if it needs
   you). Click a task to manage it, a run line to go to that window (its
@@ -105,136 +104,53 @@ From the top:
   all tmux sessions (from each session's transcript, so older prompts and
   resumed sessions are included). `Enter` goes to that window, `Tab` lists all
   prompts, `Esc` closes.
-- **Inbox** (`Ctrl-b I`): a single pane for what wants you, gathered by
-  Claude Code from your MCP connectors (GitHub, Slack, email, Asana, an
-  incident tool, whatever you have connected; pull requests also through
-  `gh`). From Slack it takes the conversations you are part of and that wait
-  on you: DMs, @mentions, threads you started or replied in that have new
-  replies, channels where someone answered you, and your Slack to-dos
-  (saved for Later, reminders due, Slack List items assigned to you); not
-  what you already answered.
+- **My PRs** (`Ctrl-b P`, or `[open]` on the MY PRS line): your open pull
+  requests on GitHub, in one list:
+  - **Yours, by where they are**: *Approved*, *Changes requested*, *Ready
+    for review* (waiting on reviewers) and *Draft*. An approval counts even
+    in a repo that does not require reviews.
+  - **Review requested from you**: the ones asking for you by name first,
+    then those that ask a team you are on.
+  - **Assigned to you**: pull requests of others assigned to you (yours are
+    already above).
+  - **Each row**: the repo and number, the title, who reviewed it and how
+    (`✓alice` approved, `✗bob` changes requested, `~carol` commented,
+    `?dave` asked and not answered yet, `?@team` a team), or who opened it
+    for the ones that are not yours; CI (`✓` passing, `✗` failing, `●`
+    running), how many comments and how many review threads are still open,
+    and when it last changed. Under the list: the branch, conflicts, every
+    reviewer, assignees and the link.
+  - **Comments**: `Enter` shows its reviews, review threads (with the file
+    and line, replies, and whether it is resolved or outdated) and comments,
+    newest first, open threads in yellow. `o` opens the one you are on on
+    GitHub; `←` or `Esc` goes back.
+  - **Open it**: `o` opens the pull request in your browser (`open` on
+    macOS, `xdg-open` or `wslview` elsewhere; without one, the link goes to
+    tmux's paste buffer), `y` copies the link. `↑↓` or a click chooses, `Tab`
+    goes to the next section, `r` refreshes, `Esc` closes.
+  - **Read only, with `gh`**: it asks GitHub through the GitHub CLI (`gh api
+    graphql`), so it sees what you see when logged in there (`gh auth
+    login`). Nothing is changed on GitHub. If `gh` is missing or not logged
+    in, the MY PRS line says so; the last lists you had stay.
+  - **Your token, from your tmux wrapper**: if you start or attach tmux
+    through a script that exports `GH_TOKEN` (or `GITHUB_TOKEN`, `GH_HOST`,
+    `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`), that
+    is used: tmux copies them into the session when you attach (install adds
+    them to `update-environment`), and MY PRS takes them from the session,
+    then tmux's global environment (`tmux set-environment -g GH_TOKEN ...`),
+    then its own. A new token reaches it without restarting tmux. To run `gh`
+    through a command of your own (one that fetches the token first, say):
 
-  ![The inbox popup with made-up items: the to-do list in the sections of an Asana task list (Recently assigned, Doing, Up next, Later), an incident pinned on top, marks for what a sync would create, tabs for To do, New and each source and Asana project, and the chosen item's details.](docs/inbox.png)
+    ```
+    set -g @claude_sidebar_gh 'my-gh-wrapper'
+    ```
 
-  - **Two lists.** *To do* is yours: you order it (`J`/`K` move an item,
-    `T` puts it on top and pins it there). *New* is what refreshes find, to
-    triage: `a` adds to your to-do list, `x` marks it not relevant (for
-    good), `d` done. Claude never reorders your list; the one exception is
-    something urgent (P0, such as an incident you are on), which goes
-    straight onto your list just below what you pinned. When something is
-    resolved at the source (PR merged, message answered) it leaves the
-    lists; if a source could not be read, its items stay as they were.
-  - **Themes**: related things share a theme, shown before the title
-    ("Checkout · Elevated 5xx", "Session cache · Ship the session cache"):
-    a refresh names them, the same across sources, and reuses them; tell
-    the chat to change one ("the gateway PRs are part of Session cache").
-    `g` groups New and every tab by theme, the most urgent theme first.
-
-    ![New, grouped by theme with g: made-up items under Plugins, Sampling, Session cache, Vendors and Tokens, each theme with its count, the most urgent first.](docs/inbox-themes.png)
-  - **Add your own**: `+`, type it, then pick where it goes: a section of
-    your list (`1`-`9`, `Enter` for the usual one; `S` then syncs it to the
-    tracker as a task in that section) or `n` for New, off your list. `i`
-    there makes it internal: yours alone, never synced to the tracker
-    ("renew my passport"); `i` on your list switches it for any item
-    (marked `–`). The chat does it too ("add: write the runbook, to later",
-    "add: renew my passport, internal").
-  - **Views**: `Tab` moves through To do, New, each source and each Asana
-    project (a small Asana viewer). STATE starts with how it reaches you:
-    "your review" or "team review" (code owners), "yours", "@you", "@team",
-    "DM", "thread", "assigned". `Enter` opens the link, `w` opens a
-    Claude window on the item, read only at first: it starts in plan mode,
-    and its first prompt says not to send, post or change anything until
-    you say so (Shift+Tab leaves plan mode). Pressed again, `w` goes back
-    to that window; if you closed it, it resumes that Claude session where
-    it left off. `1`-`4` sets the priority, `s` snoozes until tomorrow, `/`
-    filters, `u` undoes.
-  - **Chat with Claude about it** (`t`): a normal Claude Code session,
-    started your way (`C`), that knows your inbox: it reads your list
-    (`inbox.py export`), gives you an overview, and you decide together what
-    to do: put things into Asana, reply, look into something. It starts read
-    only: nothing outside the inbox changes until you say so for that one
-    thing, and it never deletes anything. It keeps the inbox in step itself
-    (`inbox.py done`, `add`, `link`, `rename`, `move`, `chat`). `t` again goes
-    back to it, with the item you are on typed in for you to go on; if you
-    closed it, `t` resumes it where it left off.
-  - **Tell it what is relevant** (`:`): a quick line; type, e.g. "PRs that only
-    reach me through code owners aren't relevant, except the api repo",
-    "anything from my manager is urgent", "add the Asana project Security",
-    or "add: call the vendor tomorrow" for a to-do of your own. It keeps
-    rules per source (pull requests, Slack, email, Asana, incidents, or
-    everything), applies them to the lists now, and every refresh follows
-    them. `n` shows the rules, by source; `x` there drops one. By default a
-    review that reaches you only through a team (code owners) comes in as a
-    low-priority "team review".
-  - **It knows what you are working on**: a refresh also sees your Claude
-    Code windows (their names and last prompts) and ranks what is about the
-    same things higher; with a work search tool connected (Glean or
-    similar), it uses it to find what the other sources miss.
-  - **Refresh when you want**: `r` in the inbox or `[↻]` in the sidebar
-    (`r` again stops it). A refresh asks each source once, all at the same
-    time, keeps the 40 that matter most, and runs at low effort; most of
-    its time is Claude writing the list, about a second per item. It can also refresh by itself: tell it "refresh
-    every 30 minutes" (off by default).
-  - **Options** (`O`): your task tracker; your list's sections, in order,
-    named exactly as in the tracker (set this way, a refresh never replaces
-    them; empty takes them from the tracker again); where new to-dos go;
-    how Claude windows you open start; and the AI follow-up check (off
-    unless you turn it on). In the sync preview, `←`/`→` changes the
-    section a change goes to before you press `Enter`.
-  - **See what it is doing**: while a refresh or sync runs, the top line
-    shows the step it is on ("Slack: search messages (to:me)", "$ gh search
-    prs ...", "writing the list: 12 items so far"), and `v` lists every tool call of the last refresh and sync,
-    with what was refused and why. A login or approval prompt from another
-    app (1Password, Keychain, a browser) comes from the step running then.
-  - **Your task tracker, both ways** (Asana by default; Jira or anything
-    with an MCP connector; or none):
-    - **In**: your *To do* list takes the sections of your own task list
-      ("My tasks": e.g. Doing, Up next, Later); `J`/`K` move items across
-      them, and a task on your list that you move in the tracker moves here
-      too. A tracker is usually behind what you really work on (Slack and
-      pull requests), so it is a source, not the truth: only tasks that
-      matter now come in, as *New*, never straight onto your list. That is
-      every task in a section of your list about now or soon ("Today",
-      "This week", "Next week", "Doing"), the current sprint of your
-      projects (yours, and the unassigned ones at low priority), what is
-      due within a week or was just assigned to you, and what is about a
-      PR or thread in the list. The rest of the backlog stays out.
-    - **A refresh relinks**: to-dos on your list with no task linked are
-      looked up in the tracker (by their link, the "Inbox id" a sync puts
-      in each task, or the title) and linked when it is clearly the same
-      thing; a link you or a sync made is never replaced. Links a refresh
-      found stay, even if a later one leaves them out.
-    - **One row per thing**: a PR or thread a task links to is shown as
-      that task, with the urgency, state and person of what it is about
-      (`L` opens the PR or thread; it also stays in its own tab, so your
-      reviews are all under PRs). If a refresh only guesses that a task
-      covers something, they are linked but both stay: no second task is
-      made, and a message from your manager is never hidden behind a task.
-    - **Sync by talking it through** (`S`): opens a Claude window, started
-      your way (`C`), with your list as context (`S` again goes back to
-      it). It looks at both sides first and tells you what is out of step,
-      including tasks that exist but are not linked (it searches the
-      tracker for them: one you made and lost track of, under another
-      title, say), then asks what to do. The tracker changes only when you
-      say so, never by deleting or messaging anyone. It keeps the inbox in
-      step itself, with `inbox.py link`, `unlink`, `rename`, `move`,
-      `done`, `add` and `sections` (the only commands it may run).
-    - **Never by itself**: a sync only happens in that window, when you
-      ask; refreshes (also automatic ones) only read. "Use Jira",
-      "turn off Asana" and "put new to-dos in Up next" in the chat change
-      the setup.
-
-    ![The sync preview: four checked changes (create three tasks, complete one), what tools it may use, and that it only runs when you press Enter.](docs/inbox-sync.png)
-  - **Read only**: a refresh is a `claude -p` run in "dontAsk" mode. Only
-    tools whose names say they read (get, list, search, read, fetch, find,
-    query, view) and a few read-only `gh` commands are allowed; any tool
-    whose name says it writes (post, send, create, update, delete, comment,
-    react, draft, forward, label, ...) is denied, so it cannot send, post
-    or change anything.
-  - **Kept on this computer** in `~/.tmux/claude-sidebar-inbox/` (files only
-    you can read). Each refresh is one Claude run on Sonnet; each chat
-    message one small Haiku run. Uninstall removes the cached items and keeps
-    your rules, list order and own to-dos.
+    The token is never written anywhere by the sidebar.
+  - **Refreshes** every 5 minutes while tmux runs, and when you open it if
+    what it has is over a minute old. `set -g @claude_sidebar_prs_every 15`
+    changes that (minutes; `0` refreshes only when you ask). It asks for the
+    50 most recently updated of each list. Kept in
+    `~/.tmux/claude-sidebar-prs/`; uninstall removes it.
 - **Scheduled tasks** (`Ctrl-b T`, or `[+ add]`): run a prompt or a skill on
   a schedule, like `/loop` but in your own tmux and repos. Examples:
   "wrap up the day" at `weekdays 5:30pm` running `/wrap-up`; "PRs rebased?"
@@ -337,8 +253,8 @@ Right-click on a window row:
 ![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn on the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
-`Ctrl-b I`, `Ctrl-b F`, `Ctrl-b T`, `Ctrl-b u` and `Ctrl-b U` (tmux leaves
-`u` and `U` unbound; each is left alone if you bound it).
+`Ctrl-b P`, `Ctrl-b F`, `Ctrl-b T`, `Ctrl-b u` and `Ctrl-b U` (tmux leaves
+`P`, `u` and `U` unbound; `u` and `U` are left alone if you bound them).
 
 Clicking `×` on the "Review cache PR" row shows this prompt at the bottom.
 `y` closes the window, `n` keeps it:
@@ -368,7 +284,7 @@ Running `./install.sh` again is safe; it replaces what it installed before.
 - **`~/.tmux/sidebar/`**: the scripts (`render.sh` draws the sidebar,
   `sidebar.sh` handles clicks and tmux hooks, `hook.sh` records Claude Code's
   state, `judge.py` is the wrapped-up check, `search.py` the search popup,
-  `sched.py` the scheduler, `inbox.py` the inbox).
+  `sched.py` the scheduler, `prs.py` MY PRS).
 - **`~/.tmux/plugins/`**: [tmux-sensible](https://github.com/tmux-plugins/tmux-sensible)
   v3.0.0 and [catppuccin/tmux](https://github.com/catppuccin/tmux) v2.3.2,
   cloned with git and checked out at a fixed commit (no TPM). The commits are
@@ -399,27 +315,12 @@ config files (stow and similar) are edited in place and stay symlinks.
 
 ### How Claude Code is started
 
-Nothing in the sidebar starts Claude unless you ask: an inbox refresh,
-sync or quick line (`:`) when you press its key, a scheduled task you set up, the AI
-follow-up check if you turn it on. All of those run with nobody watching
-the terminal, so they start the plain `claude` program. It never goes through a shell function or
-wrapper of yours, because one that asks for Touch ID or a password would
-then prompt over and over with nobody there.
-
-Claude windows you open from the inbox (the chat `t`, `w`, the sync `S`)
-can start your own way, e.g.
-your `claude` shell function that fetches credentials first: press `C` in
-the inbox and type it (empty goes back to plain `claude`). It is kept for
-the next tmux start, or set it in `~/.tmux.conf`:
-
-```
-set -g @claude_sidebar_command 'claude'
-```
-
-It can be a program or script, a command that starts with `VAR=value`
-words, or the name of a function or alias in your shell (as in your
-terminal, a function or alias wins over a program of the same name; it is
-run through your shell, `zsh -ic 'claude "$@"' claude`).
+Nothing in the sidebar starts Claude unless you ask: a scheduled task you
+set up, or the AI follow-up check if you turn it on. Both run with nobody
+watching the terminal, so they start the plain `claude` program. It never
+goes through a shell function or wrapper of yours, because one that asks
+for Touch ID or a password would then prompt over and over with nobody
+there.
 
 ### Mouse mode
 
@@ -527,6 +428,7 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
 ```sh
 python3 test/test_edit_configs.py          # config editing, in temp dirs
 python3 test/test_sched.py                 # schedule parsing
+python3 test/test_prs.py                   # MY PRS, with a stub gh
 python3 test/acceptance.py                 # tmux behaviour on a separate server
 python3 test/acceptance.py --claude        # plus live Claude Code checks (haiku)
 ```

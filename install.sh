@@ -41,9 +41,14 @@ done
 
 # 2. Scripts.
 mkdir -p "$SIDEBAR_DIR"
-for f in render.sh sidebar.sh hook.sh search.py judge.py sched.py inbox.py sidebar.conf menu.conf; do
+for f in render.sh sidebar.sh hook.sh search.py judge.py sched.py prs.py sidebar.conf menu.conf; do
   cp "$HERE/sidebar/$f" "$SIDEBAR_DIR/$f"
 done
+# MY PRS replaced the inbox: stop anything it still had running, then drop it.
+if [ -f "$SIDEBAR_DIR/inbox.py" ]; then
+  python3 -I "$SIDEBAR_DIR/inbox.py" cancel >/dev/null 2>&1 || true
+  rm -f "$SIDEBAR_DIR/inbox.py"
+fi
 chmod 755 "$SIDEBAR_DIR/render.sh" "$SIDEBAR_DIR/sidebar.sh" "$SIDEBAR_DIR/hook.sh"
 say "installed scripts in $SIDEBAR_DIR"
 

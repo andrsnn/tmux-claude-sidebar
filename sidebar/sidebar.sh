@@ -34,9 +34,8 @@
 #                                     window number (tmux's own) or the row
 #                                     in the sidebar's list
 #   sidebar.sh jump <n> <client>      go to the n-th window in the list
-#   sidebar.sh inbox <client>         open the inbox popup (inbox.py)
+#   sidebar.sh prs <client>           open the MY PRS popup (prs.py)
 #   sidebar.sh kill-windows <id>...    close these windows (Close all below)
-#   sidebar.sh command load|show|set [CMD]  how to start Claude Code (empty: claude)
 #   sidebar.sh stale ask|close <client>  close the stale windows of the
 #                                     client's session (ask confirms first)
 #   sidebar.sh stale days N|load      how many days without a status change
@@ -57,8 +56,6 @@ DIGITS_FILE="$DIR/digit-keys.conf"
 JUDGE_FILE="$HOME/.tmux/claude-sidebar-judge"
 # And after how many days a window with no status change counts as stale.
 STALE_FILE="$HOME/.tmux/claude-sidebar-stale-days"
-# How to start Claude Code, if not plain `claude` (set in the inbox: C).
-CMD_FILE="$HOME/.tmux/claude-sidebar-command"
 # tmux's own right-click and double-click bindings, used outside the sidebar.
 RC_FILE="$DIR/right-click.conf"
 DC_FILE="$DIR/double-click.conf"
@@ -214,15 +211,15 @@ click() {
     k:F) search "$client" ;;
     k:T) sched "$client" ;;
     k:K) keys_mode toggle ;;
-    k:I) inbox "$client" ;;
-    i:)
-      # "▤ INBOX ... [↻][open]": [↻] refreshes, anything else opens it.
+    k:P) prs "$client" ;;
+    p:)
+      # "⎇ MY PRS ... [↻][open]": [↻] refreshes, anything else opens it.
       pw=$(tmux display-message -p -t "$pane" '#{pane_width}')
       if [ "$x" -ge $((pw - 10)) ] && [ "$x" -le $((pw - 8)) ]; then
-        python3 -I "$DIR/inbox.py" refresh --bg >/dev/null 2>&1
+        python3 -I "$DIR/prs.py" refresh --bg --client "$client" >/dev/null 2>&1
         wake
       else
-        inbox "$client"
+        prs "$client"
       fi ;;
     k:?)
       # Same as typing Ctrl-b <key>: whatever the user has bound runs, so
@@ -581,12 +578,20 @@ sched() {
   return 0
 }
 
-# The inbox popup: everything that wants you, from your MCP connectors.
-inbox() {
+# MY PRS: your open pull requests, the ones asking for your review, and the
+# ones assigned to you (prs.py, with the GitHub CLI).
+prs() {
   client="$1"
-  dir=$(tmux display -p -c "$client" '#{pane_current_path}' 2>/dev/null)
-  tmux display-popup -c "$client" -E -w 92% -h 85% -T " Inbox " \
-    "python3 -I '$DIR/inbox.py' ui --client '$client' --dir '$dir'" 2>/dev/null
+  tmux display-popup -c "$client" -E -w 92% -h 85% -T " My PRs " \
+    "python3 -I '$DIR/prs.py' ui --client '$client'" 2>/dev/null
+  return 0
+}
+
+# Before MY PRS, prefix I opened the inbox: let go of that binding (only ours).
+forget_inbox() {
+  case "$(tmux list-keys -T prefix I 2>/dev/null)" in
+    *sidebar.sh*inbox*) tmux unbind-key -T prefix I ;;
+  esac
   return 0
 }
 
@@ -662,25 +667,6 @@ close_below() {
   tmux confirm-before -t "$client" \
     -p "Close $count below \"$name\"$note and stop everything running in them? (y/n)" \
     "run-shell -b \"'$DIR/sidebar.sh' kill-windows $(printf '%s ' $ids)\""
-  return 0
-}
-
-claude_command() {
-  what="$1"; [ $# -gt 0 ] && shift
-  case "$what" in
-    load)
-      c=$(cat "$CMD_FILE" 2>/dev/null)
-      [ -n "$c" ] && tmux set-option -g @claude_sidebar_command "$c" ;;
-    show) tmux show-option -gqv @claude_sidebar_command ;;
-    set)
-      if [ -n "$*" ]; then
-        mkdir -p "$(dirname "$CMD_FILE")" && printf '%s\n' "$*" > "$CMD_FILE"
-        tmux set-option -g @claude_sidebar_command "$*"
-      else
-        rm -f "$CMD_FILE"
-        tmux set-option -gu @claude_sidebar_command
-      fi ;;
-  esac
   return 0
 }
 
@@ -781,11 +767,11 @@ case "$cmd" in
   judge) judge "${1:-toggle}" ;;
   sched) sched "$@" ;;
   keys) keys_mode "${1:-toggle}" ;;
-  inbox) inbox "$@" ;;
+  prs|inbox) prs "$@" ;;
+  forget-inbox) forget_inbox ;;
   jump) jump "$@" ;;
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
-  command) claude_command "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|inbox|kill-windows|command" >&2; exit 2 ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|prs|kill-windows" >&2; exit 2 ;;
 esac
 exit 0
