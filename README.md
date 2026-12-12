@@ -71,6 +71,18 @@ From the top:
   waiting for you, nothing new), not while Claude is working or needs you.
   `Ctrl-b u` and `Ctrl-b U` are only bound if you have not bound those
   keys yourself.
+- **Remind me to come back** (snooze): right-click a window and choose
+  "Remind me in 1 hour", "in 3 hours", "tomorrow at 9:00" or "Remind me
+  later..." (type `30m`, `2h`, `5pm`, `tomorrow 2pm`, `fri`, `next week`).
+  The window leaves the list and goes under **⏾ SNOOZED** below it, with how
+  many there are and when the next one is back. Click that line to open it:
+  click a snoozed window to look at it (it stays snoozed), click its `⏾ in 2h`
+  (or double-click the row, or right-click and "Bring back now") to bring it
+  back. When its time comes it comes back on its own, unread and at the top,
+  with a message. Your next prompt in it, or Claude needing you there, brings
+  it back early. The window keeps running the whole time; only the list
+  hides it. From a shell: `~/.tmux/sidebar/sidebar.sh snooze 2h` (this
+  window; add a window id for another) and `sidebar.sh unsnooze`.
 - **Wrapped up, or come back to it?** Off by default, since nothing in the
   sidebar runs Claude unless you ask: turn it on from the right-click menu
   or with `~/.tmux/sidebar/sidebar.sh judge on`. Then, when a turn ends, a
@@ -120,6 +132,17 @@ From the top:
     running), how many comments and how many review threads are still open,
     and when it last changed. Under the list: the branch, conflicts, every
     reviewer, assignees and the link.
+  - **Stacks**: a pull request whose base branch is another open one's
+    branch (a Graphite stack, or stacked by hand) is shown as part of that
+    stack ("stack 3 of 6, on #412" under the list).
+  - **Group by theme** (`g`): your PRs, the review requests and the assigned
+    ones each grouped by what they are about ("Workload identity", "SCIM
+    provisioning"), a stack together and in order (`↳` under the PR it sits
+    on). One small Haiku call names the themes (`claude -p --model haiku`,
+    your login, no tools; it sees repo, title and branch); after that only
+    new pull requests are sent, with the themes so far, so names stay put.
+    Off until you press `g` (kept for next time); `g` again goes back to by
+    status, `G` regroups everything.
   - **Comments**: `Enter` shows its reviews, review threads (with the file
     and line, replies, and whether it is resolved or outdated) and comments,
     newest first, open threads in yellow. `o` opens the one you are on on
@@ -198,7 +221,8 @@ From the top:
     leaves this file). From a shell: `~/.tmux/sidebar/sched.py add|run|pause|
     resume|delete|list|parse`.
 - **Right-click a window row** for a menu: switch to it, mark it read (or
-  unread again) or wrapped up (or all read), move it up, down or to the top (this changes
+  unread again) or wrapped up (or all read), remind me to come back to it
+  later (or bring it back now), move it up, down or to the top (this changes
   the tmux window numbers), rename or close it, close every window listed
   below it (a quick clean-up: it asks first, says how many are still
   working, and never closes the window you are on), and turn the AI check
@@ -316,7 +340,8 @@ config files (stow and similar) are edited in place and stay symlinks.
 ### How Claude Code is started
 
 Nothing in the sidebar starts Claude unless you ask: a scheduled task you
-set up, or the AI follow-up check if you turn it on. Both run with nobody
+set up, the AI follow-up check if you turn it on, or MY PRS grouping by
+theme once you press `g`. All of these run with nobody
 watching the terminal, so they start the plain `claude` program. It never
 goes through a shell function or wrapper of yours, because one that asks
 for Touch ID or a password would then prompt over and over with nobody

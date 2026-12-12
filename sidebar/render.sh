@@ -97,6 +97,8 @@ stlabel() {
     review|followup) st="${YELLOW}◆ unread ☐${R} " ;;
     # Read, and Claude is waiting on your answer or decision.
     todo)    st="${MAGENTA}↩ to do${R}    " ;;
+    # Snoozed: comes back in $2 seconds (the ⏾ brings it back now).
+    snoozed) age_ "$2"; fit_ "⏾ in $A" 11; st="${CYAN}${F}${R}" ;;
     # Nothing needed (done, idle), or no Claude Code in this window.
     *)       st="           " ;;
   esac
@@ -127,7 +129,7 @@ S|hide sidebar|S"
 
 # Fields are split on "|": tmux 3.4 prints control characters such as \037
 # as octal text, so they cannot be used. Free text always comes last.
-WFMT='#{window_index}|#{window_id}|#{window_active}|#{@claude_state}|#{@claude_updated}|#{@claude_pid}|#{@claude_pane}|#{@claude_hash}|#{@claude_hash_at}|#{@claude_verdict}|#{@claude_sched}|#{@claude_sched_owned}|#{window_name}'
+WFMT='#{window_index}|#{window_id}|#{window_active}|#{@claude_state}|#{@claude_updated}|#{@claude_pid}|#{@claude_pane}|#{@claude_hash}|#{@claude_hash_at}|#{@claude_verdict}|#{@claude_sched}|#{@claude_sched_owned}|#{@claude_snooze}|#{window_name}'
 
 last_map=""
 last_rows=""
@@ -136,8 +138,8 @@ start=$(date +%s)
 SECONDS=0
 last_stall=0
 while :; do
-  info=$(tmux display-message -p -t "$pane" "#{pane_width}|#{pane_height}|#{pane_in_mode}|#{session_id}|#{window_active}|#{session_attached}|#{@claude_sidebar_keys}|#{@claude_sidebar_sort}|#{@claude_sidebar_stall}|#{@claude_sched_file}|#{prefix}|#{@claude_sidebar_stale_days}|#{session_name}" 2>/dev/null) || exit 0
-  IFS='|' read -r width height inmode sid onwin attached keysmode sortmode stall schedf prefix staledays sess <<EOF
+  info=$(tmux display-message -p -t "$pane" "#{pane_width}|#{pane_height}|#{pane_in_mode}|#{session_id}|#{window_active}|#{session_attached}|#{@claude_sidebar_keys}|#{@claude_sidebar_sort}|#{@claude_sidebar_stall}|#{@claude_sched_file}|#{prefix}|#{@claude_sidebar_stale_days}|#{@claude_sidebar_snoozed_open}|#{session_name}" 2>/dev/null) || exit 0
+  IFS='|' read -r width height inmode sid onwin attached keysmode sortmode stall schedf prefix staledays snzopen sess <<EOF
 $info
 EOF
   # A stray scroll or drag can put the sidebar in copy mode, which freezes it.
@@ -167,9 +169,13 @@ EOF
   rows=""
   nwin=0
   nstale=0
-  while IFS='|' read -r idx wid active state updated pid cp hash hash_at verdict sched owned name; do
+  snoozed="" nsnz=0 nextsnz=0
+  while IFS='|' read -r idx wid active state updated pid cp hash hash_at verdict sched owned snz name; do
     [ -n "$wid" ] || continue
     case "$updated" in ''|*[!0-9]*) updated=0 ;; esac
+    # Snoozed ("remind me to come back"): until then it is listed under
+    # SNOOZED, not here; the window you are in stays here, marked.
+    case "$snz" in ''|*[!0-9]*) snz="" ;; *) [ "$snz" -le "$now" ] && snz="" ;; esac
     if [ -n "$state" ] && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
       # Claude Code's process is gone without a SessionEnd (killed, crashed).
       # Clear the state once its pane is gone or back at a shell prompt.
@@ -223,13 +229,21 @@ EOF
     fi
     # Windows a schedule opened are listed under SCHEDULED, not here.
     [ "$owned" = 1 ] && continue
+    [ -n "$snz" ] && disp=snoozed
+    if [ -n "$snz" ] && [ "$active" != 1 ]; then
+      snoozed="$snoozed$snz|$idx|$wid|$state|$verdict|$name
+"
+      nsnz=$((nsnz + 1))
+      { [ "$nextsnz" = 0 ] || [ "$snz" -lt "$nextsnz" ]; } && nextsnz=$snz
+      continue
+    fi
     # Stale: no status change for staledays or more (sidebar.sh stale uses
     # the same rules when it closes them).
     if [ "$active" != 1 ] && [ "$updated" != 0 ] &&
        [ $((now - updated)) -ge $((staledays * 86400)) ]; then
       case "$state" in ''|working|needs) ;; *) nstale=$((nstale + 1)) ;; esac
     fi
-    rows="$rows$tier|$key|$idx|$wid|$active|$state|$updated|$verdict|$disp|$sched|$name
+    rows="$rows$tier|$key|$idx|$wid|$active|$state|$updated|$verdict|$disp|$sched|$snz|$name
 "
     nwin=$((nwin + 1))
   done <<EOF
@@ -262,6 +276,7 @@ EOF
   row=0
   map=""
   rows_tbl=" "
+  snz_rows=" "
   # Rows past the bottom of the pane are dropped.
   line() { [ "$row" -lt "$height" ] && out="$out$1$EL$NL"; row=$((row + 1)); }
 
@@ -282,11 +297,14 @@ EOF
   # rows themselves always fit.
   spare=$((height - 3 - nwin - nsched))
   [ "$nstale" -gt 0 ] && spare=$((spare - 1))
+  if [ "$nsnz" -gt 0 ]; then
+    spare=$((spare - 1)); [ "$snzopen" = on ] && spare=$((spare - nsnz))
+  fi
   pos=0
-  while IFS='|' read -r tier key idx wid active state updated verdict disp sched name; do
+  while IFS='|' read -r tier key idx wid active state updated verdict disp sched snz name; do
     [ -n "$wid" ] || continue
     name=${name//\\\$/\$}
-    stlabel "$disp"
+    stlabel "$disp" $(( ${snz:-0} - now ))
     fit_ "$name" "$namew"; n=$F
     # How long ago its status last changed.
     a="   "
@@ -310,9 +328,35 @@ EOF
     fi
     [ "$row" -le "$height" ] && map="$map $((row - 1))=w:$wid" &&
       rows_tbl="$rows_tbl$((row - 1))=$wid=$idx=$state=$verdict= "
+    [ -n "$snz" ] && [ "$row" -le "$height" ] && snz_rows="$snz_rows$((row - 1)) "
   done <<EOF
 $sorted
 EOF
+  # SNOOZED: the windows you asked to be reminded of, soonest first. Click
+  # the line to show or hide them; a row goes there, its ⏾ brings it back.
+  if [ "$nsnz" -gt 0 ]; then
+    age_ $((nextsnz - now))
+    if [ "$snzopen" = on ]; then btn="hide"; else btn="show"; fi
+    left="⏾ SNOOZED $nsnz · next in $A"
+    pad_ $((inner - 1 - ${#left} - ${#btn} - 2))
+    line " ${CYAN}⏾ SNOOZED${R} ${nsnz} ${GREY}· next in ${A}${R}${P}${GREY}[${R}${btn}${GREY}]${R}"
+    [ "$row" -le "$height" ] && map="$map $((row - 1))=z:"
+    if [ "$snzopen" = on ]; then
+      while IFS='|' read -r snz idx wid state verdict name; do
+        [ -n "$wid" ] || continue
+        name=${name//\\\$/\$}
+        stlabel snoozed $((snz - now))
+        fit_ "$name" "$namew"; n=$F
+        if [ "$keysmode" = position ]; then i="  "; else printf -v i '%2s' "$idx"; fi
+        line " ${GREY}${i} ${n}${R} ${st} ${GREY}    ×${R}"
+        [ "$row" -le "$height" ] && map="$map $((row - 1))=y:$wid" &&
+          rows_tbl="$rows_tbl$((row - 1))=$wid=$idx=$state=$verdict= " &&
+          snz_rows="$snz_rows$((row - 1)) "
+      done <<EOF
+$(printf '%s' "$snoozed" | sort -t '|' -k1,1n)
+EOF
+    fi
+  fi
   # A button that closes the stale windows (it asks first), when there are any.
   if [ "$nstale" -gt 0 ]; then
     fit_ "× close $nstale stale (${staledays}d+)" $((inner - 3))
@@ -427,7 +471,7 @@ $KEYS
 EOF
   line ""
   line " ${GREY}☐ or double-click: mark read${R}"
-  line " ${GREY}Right-click a window for more${R}"
+  line " ${GREY}Right-click: more, remind me later${R}"
 
   # No newline after the last row (it would scroll the pane), then clear the
   # rest. Only draw when something changed.
@@ -439,10 +483,11 @@ EOF
 
   # Row -> action map, read by `sidebar.sh click`, and the window rows for
   # the right-click menu (menu.conf). Stored on the pane itself.
-  if [ "$map" != "$last_map" ] || [ "$rows_tbl" != "$last_rows" ]; then
+  if [ "$map" != "$last_map" ] || [ "$rows_tbl$snz_rows" != "$last_rows" ]; then
     tmux set-option -p -t "$pane" @sidebar_map "$map" \; \
-         set-option -p -t "$pane" @sidebar_rows "$rows_tbl" 2>/dev/null
-    last_map="$map" last_rows="$rows_tbl"
+         set-option -p -t "$pane" @sidebar_rows "$rows_tbl" \; \
+         set-option -p -t "$pane" @sidebar_snoozed "$snz_rows" 2>/dev/null
+    last_map="$map" last_rows="$rows_tbl$snz_rows"
   fi
   nap 1
 done

@@ -11,6 +11,10 @@
     sched.py pause|resume|delete ID
     sched.py list                tasks as JSON
     sched.py parse WHEN          what a schedule means, and its next runs
+    sched.py snooze WIN WHEN [--client C]   "remind me to come back": hide a
+                                 window from the sidebar's list until WHEN
+                                 ("1h", "30m", "5pm", "tomorrow", "mon 9am")
+    sched.py until WHEN          when that would be (epoch, then in words)
 
 A task runs a prompt (or a skill, like /wrap-up) on a schedule such as
 "weekdays 5:30pm", "every 2h 9am-6pm", "mon,thu 9:00" or a cron line. Each
@@ -676,6 +680,7 @@ def tick(key, now=None):
             set_note(key, task["id"], str(e)[:60])
     cleanup(key, tasks, now)
     write_summary(key, tasks, now)
+    wake_snoozed(now)
     # MY PRS refreshes itself every few minutes (prs.py auto: quick, it only
     # starts a refresh in the background when one is due).
     prs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prs.py")
@@ -737,6 +742,164 @@ def write_summary(key, tasks=None, now=None):
         os.replace(tmp, p["summary"])
     if tmux("show", "-gqv", "@claude_sched_file") != p["summary"]:
         tmux("set", "-g", "@claude_sched_file", p["summary"])
+
+
+# ---- remind me to come back (snooze) ------------------------------------------
+# A snoozed window has @claude_snooze: when it comes back (epoch seconds). The sidebar lists it under
+# SNOOZED, not in the window list, until then; each pass of the daemon brings
+# back the ones that are due, marked unread, and says so. Your next prompt
+# there, or Claude needing you there, brings it back early (hook.sh), and so
+# does "Bring back now" (sidebar.sh unsnooze).
+
+MORNING = 9 * 60               # "tomorrow", "mon": at 9:00
+
+
+def snooze_until(text, now=None):
+    """When "remind me in/at TEXT" is: (epoch, label). Understands "30m",
+    "1h30m", "2d", "1w", "90" (minutes), "in 2 hours", "5pm", "17:30" (the next
+    one), "tonight" (18:00), "tomorrow" (9:00), "tomorrow 2pm", "mon",
+    "next mon 10:00", "weekend" (Saturday 9:00)."""
+    now = int(now or time.time())
+    t = " ".join(text.strip().lower().replace(",", " ").split())
+    t = re.sub(r"^(in|at|on|for)\s+", "", t)
+    if not t:
+        raise ValueError("say when, e.g. 1h, 30m, 5pm, tomorrow, mon 9am")
+    units = {"m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60,
+             "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+             "d": 86400, "day": 86400, "days": 86400, "w": 604800, "week": 604800, "weeks": 604800}
+    if t.isdigit():
+        secs = int(t) * 60
+    else:
+        parts = re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+)", t)
+        if parts and re.fullmatch(r"(\s*\d+(?:\.\d+)?\s*[a-z]+)+(\s+(and\s+)?\d+\s*[a-z]+)*", t) \
+                and all(u in units for _, u in parts) and not re.search(r"\d\s*(am|pm|a|p)$", t):
+            secs = int(sum(float(n) * units[u] for n, u in parts))
+        else:
+            secs = None
+    if secs is not None:
+        if secs < 60:
+            raise ValueError("at least a minute")
+        at = now + secs
+        return at, snooze_label(at, now)
+    base = datetime.fromtimestamp(now)
+    words = [w for w in t.split() if w not in ("at", "on")] or [""]
+    day = None                 # days from today
+    if words[:2] == ["next", "week"]:
+        words = ["mon"] + words[2:]
+    if words[0] == "next" and len(words) > 1:
+        words = words[1:]
+    w0 = words[0][:3]
+    if words[0] in ("today", "tonight"):
+        day = 0
+        if words[0] == "tonight" and len(words) == 1:
+            words.append("18:00")
+        words = words[1:]
+    elif words[0] in ("tomorrow", "tmrw", "tmr"):
+        day, words = 1, words[1:]
+    elif words[0] in ("weekend",):
+        day, words = (5 - base.weekday()) % 7 or 7, words[1:]
+    elif w0 in DAY_ALIASES and re.fullmatch(r"[a-z]+", words[0]):
+        day, words = (DAY_ALIASES[w0] - base.weekday()) % 7 or 7, words[1:]
+    rest = " ".join(words)
+    if rest:
+        try:
+            mins = parse_time(rest.replace(" ", ""))
+        except ValueError:
+            raise ValueError("don't understand %r: try 1h, 30m, 5pm, tomorrow, mon 9am" % text.strip())
+    elif day is not None:
+        mins = MORNING
+    else:
+        raise ValueError("don't understand %r: try 1h, 30m, 5pm, tomorrow, mon 9am" % text.strip())
+    when = base.replace(hour=mins // 60, minute=mins % 60, second=0, microsecond=0)
+    if day is None:
+        if when.timestamp() <= now:
+            when += timedelta(days=1)          # 9am, said in the afternoon: tomorrow's
+    else:
+        when += timedelta(days=day)
+        if when.timestamp() <= now:
+            raise ValueError("that time has passed")
+    at = int(when.timestamp())
+    return at, snooze_label(at, now)
+
+
+def snooze_label(at, now):
+    """When a snoozed window comes back: "in 40m", "17:30", "tomorrow 9:00",
+    "Mon 9:00", "Dec 19 9:00"."""
+    if at - now < 3600:
+        return "in %dm" % max(1, (at - now + 59) // 60)
+    a, b = datetime.fromtimestamp(at), datetime.fromtimestamp(now)
+    t = "%d:%02d" % (a.hour, a.minute)
+    d = (a.date() - b.date()).days
+    if d == 0:
+        return t
+    if d == 1:
+        return "tomorrow " + t
+    if d < 7:
+        return "%s %s" % (DAYS[a.weekday()].capitalize(), t)
+    return "%s %s" % (a.strftime("%b %d").replace(" 0", " "), t)
+
+
+def message(client, text):
+    """A message on one client, or on every attached one."""
+    clients = [client] if client else tmux("list-clients", "-F", "#{client_name}").split()
+    for c in clients:
+        tmux("display-message", "-d", "5000", "-c", c, text)
+
+
+def wake_sidebars():
+    out = tmux("list-panes", "-a", "-F",
+               "#{?#{&&:#{@sidebar},#{&&:#{window_active},#{session_attached}}},#{pane_pid},}")
+    for pid in out.split():
+        try:
+            os.kill(int(pid), signal.SIGUSR1)
+        except (OSError, ValueError):
+            pass
+
+
+def snooze(win, when, client="", now=None):
+    """Hide a window from the list until WHEN; says when it comes back."""
+    now = int(now or time.time())
+    at, label = snooze_until(when, now)
+    info = tmux("display", "-p", "-t", win, "#{window_id}|#{window_index}|#{window_name}")
+    wid, idx, name = (info.split("|", 2) + ["", ""])[:3]
+    if not wid.startswith("@"):
+        raise ValueError("no window %s" % win)
+    tmux("set", "-w", "-t", wid, "@claude_snooze", str(at))
+    wake_sidebars()
+    msg = "Window %s (%s): snoozed, back %s" % (idx, clip(name, 30), label if label.startswith("in ")
+                                                   else "at " + label)
+    if client:
+        message(client, msg.replace("#", "##"))
+    return at, label
+
+
+def unsnooze(win):
+    tmux("set", "-uw", "-t", win, "@claude_snooze")
+
+
+def wake_snoozed(now=None):
+    """Bring back the snoozed windows that are due: unread (a finished Claude
+    turn) and moved up the list, with a message."""
+    now = int(now or time.time())
+    fmt = "#{window_id}|#{@claude_snooze}|#{@claude_state}|#{window_index}|#{session_name}|#{window_name}"
+    back = []
+    for ln in tmux("list-windows", "-a", "-F", fmt).splitlines():
+        wid, until, state, idx, sess, name = (ln.split("|", 5) + [""] * 6)[:6]
+        if not until:
+            continue
+        if until.isdigit() and int(until) > now:
+            continue
+        unsnooze(wid)
+        if state in ("done", "idle"):
+            tmux("set", "-w", "-t", wid, "@claude_state", "review", ";",
+                 "set", "-w", "-t", wid, "@claude_updated", str(now))
+        elif state:
+            tmux("set", "-w", "-t", wid, "@claude_updated", str(now))
+        back.append("%s:%s %s" % (sess, idx, clip(name, 30)))
+    if back:
+        wake_sidebars()
+        message("", ("Back from snooze: " + ", ".join(back)).replace("#", "##"))
+    return back
 
 
 # ---- daemon ------------------------------------------------------------------
@@ -1141,6 +1304,11 @@ def main():
     for c in ("run", "pause", "resume", "delete"):
         sub.add_parser(c).add_argument("id")
     sub.add_parser("parse").add_argument("when", nargs="+")
+    p = sub.add_parser("snooze")
+    p.add_argument("win")
+    p.add_argument("when", nargs="+")
+    p.add_argument("--client", default="")
+    sub.add_parser("until").add_argument("when", nargs="+")
     a = ap.parse_args()
     if a.cmd == "daemon":
         daemon(a.foreground)
@@ -1166,6 +1334,20 @@ def main():
             out.append(datetime.fromtimestamp(t).strftime("%a %Y-%m-%d %H:%M"))
         print(sch.desc)
         print("\n".join(out))
+    elif a.cmd == "until":
+        try:
+            at, label = snooze_until(" ".join(a.when))
+        except ValueError as e:
+            sys.exit(str(e))
+        print(at)
+        print(label)
+    elif a.cmd == "snooze":
+        try:
+            snooze(a.win, " ".join(a.when), a.client)
+        except ValueError as e:
+            if a.client:
+                message(a.client, "Can't snooze: %s" % str(e).replace("#", "##"))
+            sys.exit(str(e))
     elif a.cmd == "add":
         try:
             Schedule(a.when)                  # check it before saving

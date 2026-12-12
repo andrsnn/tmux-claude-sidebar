@@ -47,6 +47,11 @@ if tmux list-sessions >/dev/null 2>&1; then
     tmux source-file "$HOME/.tmux/sidebar/digit-keys.conf" 2>/dev/null || true
   fi
   tmux set-option -gu @claude_sidebar_keys 2>/dev/null || true
+  tmux set-option -gu @claude_sidebar_snoozed_open 2>/dev/null || true
+  # Forget which windows were snoozed.
+  tmux list-windows -a -F '#{window_id}' 2>/dev/null | while read -r w; do
+    tmux set-option -uw -t "$w" @claude_snooze 2>/dev/null || true
+  done
   tmux set-option -gu @claude_sidebar_command 2>/dev/null || true   # from the old inbox
   # Right-click: the binding that was there before install.
   if [ -f "$HOME/.tmux/sidebar/right-click.conf" ]; then

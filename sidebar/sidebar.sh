@@ -35,6 +35,12 @@
 #                                     in the sidebar's list
 #   sidebar.sh jump <n> <client>      go to the n-th window in the list
 #   sidebar.sh prs <client>           open the MY PRS popup (prs.py)
+#   sidebar.sh snooze WHEN [window] [client]  remind me to come back: off the
+#                                     list until WHEN ("1h", "5pm", "tomorrow",
+#                                     "mon 9am"); no window: this one
+#   sidebar.sh snooze-ask [window] [client]   ask when, then snooze
+#   sidebar.sh unsnooze [window] [client]     bring it back to the list now
+#   sidebar.sh snoozed open|close|toggle      show or hide the SNOOZED windows
 #   sidebar.sh kill-windows <id>...    close these windows (Close all below)
 #   sidebar.sh stale ask|close <client>  close the stale windows of the
 #                                     client's session (ask confirms first)
@@ -159,12 +165,19 @@ click() {
   # only that: every click overwrites it.
   tmux set-option -g @sidebar_last_click "" 2>/dev/null
   case "$act" in
-    w:*)
-      win="${act#w:}"
+    z:) snoozed toggle ;;
+    w:*|y:*)
+      # y: a row under SNOOZED (not counted by prefix 1-9 in "position" mode).
+      win="${act#?:}"
       pw=$(tmux display-message -p -t "$pane" '#{pane_width}')
       # The status label (11 columns, as render.sh draws the row).
       namew=$((pw - 23)); [ "$namew" -lt 4 ] && namew=4
-      if [ "$x" -ge $((5 + namew)) ] && [ "$x" -le $((15 + namew)) ] && is_unread "$win"; then
+      label=0
+      [ "$x" -ge $((5 + namew)) ] && [ "$x" -le $((15 + namew)) ] && label=1
+      if [ "$label" = 1 ] && is_snoozed "$win"; then
+        # "⏾ in 2h": bring it back to the list, without going there.
+        unsnooze "$win"
+      elif [ "$label" = 1 ] && is_unread "$win"; then
         # "◆ unread ☐": the box marks it read, without going there.
         read_win "$win"
       elif [ "$x" -ge $((pw - 3)) ]; then
@@ -375,6 +388,7 @@ dblclick() {
   case "$at" in ''|*[!0-9]*) return 0 ;; esac
   [ $(( $(date +%s) - at )) -le 2 ] || return 0
   tmux set-option -g @sidebar_last_click "" 2>/dev/null
+  is_snoozed "$win" && unsnooze "$win"
   read_win "$win"
 }
 
@@ -389,6 +403,54 @@ wrapped() {
   fi
   tmux set -w -t "$1" @claude_verdict wrapped \; set -w -t "$1" @claude_note "marked done by you"
   reviewed "$1"
+}
+
+# Remind me to come back: the window leaves the list (it is under SNOOZED,
+# which you can open) until the time you said, then comes back unread
+# (sched.py does the time and the coming back).
+is_snoozed() {
+  [ -n "$(tmux display -p -t "$1" '#{@claude_snooze}' 2>/dev/null)" ]
+}
+
+snooze() {
+  when="$1" win=$(this_window "$2") client="$3"
+  [ -n "$win" ] && [ -n "$when" ] || return 0
+  if [ -n "$client" ]; then
+    python3 -I "$DIR/sched.py" snooze "$win" "$when" --client "$client" >/dev/null 2>&1
+  else
+    python3 -I "$DIR/sched.py" snooze "$win" "$when"
+  fi
+  return 0
+}
+
+snooze_ask() {
+  win=$(this_window "$1") client="$2"
+  [ -n "$win" ] || return 0
+  if [ -n "$client" ]; then t="-t $client"; else t=""; fi
+  # shellcheck disable=SC2086
+  # (No commas in the prompt: command-prompt reads them as more prompts.)
+  tmux command-prompt $t -p "Remind me in or at (30m 2h 5pm tomorrow mon 9am):" \
+    "run-shell -b \"'$DIR/sidebar.sh' snooze '%%' $win $client\""
+  return 0
+}
+
+unsnooze() {
+  win=$(this_window "$1") client="$2"
+  [ -n "$win" ] || return 0
+  tmux set -uw -t "$win" @claude_snooze 2>/dev/null
+  [ -n "$client" ] && tmux display-message -c "$client" "Back in the list"
+  wake
+  return 0
+}
+
+snoozed() {
+  case "$1" in
+    open) tmux set-option -g @claude_sidebar_snoozed_open on ;;
+    close) tmux set-option -gu @claude_sidebar_snoozed_open ;;
+    *) if [ "$(tmux show-option -gqv @claude_sidebar_snoozed_open)" = on ]; then snoozed close; else snoozed open; fi ;;
+  esac
+  wake
+  return 0
 }
 
 # prefix 1-9: tmux's window numbers (default), or the rows of the list.
@@ -471,10 +533,11 @@ stale_days() {
 stale_list() {
   now=$(date +%s)
   cut=$(( $(stale_days) * 86400 ))
-  tmux list-windows -t "$1" -F '#{window_id}|#{window_active}|#{@claude_state}|#{@claude_updated}|#{@claude_sched_owned}' 2>/dev/null |
-    while IFS='|' read -r wid active state updated owned; do
+  tmux list-windows -t "$1" -F '#{window_id}|#{window_active}|#{@claude_state}|#{@claude_updated}|#{@claude_sched_owned}|#{@claude_snooze}' 2>/dev/null |
+    while IFS='|' read -r wid active state updated owned snz; do
       [ "$active" = 1 ] && continue
       [ "$owned" = 1 ] && continue
+      [ -n "$snz" ] && continue              # you said when to come back to it
       case "$state" in ''|working|needs) continue ;; esac
       case "$updated" in ''|*[!0-9]*) continue ;; esac
       [ $((now - updated)) -ge "$cut" ] && echo "$wid"
@@ -637,6 +700,11 @@ act() {
       tmux confirm-before -t "$client" \
         -p "Close \"$name\" and stop everything running in it? (y/n)" "kill-window -t $win" ;;
     close-below) close_below "$win" "$client" ;;
+    snooze-1h) snooze 1h "$win" "$client" ;;
+    snooze-3h) snooze 3h "$win" "$client" ;;
+    snooze-tomorrow) snooze tomorrow "$win" "$client" ;;
+    snooze-ask) snooze_ask "$win" "$client" ;;
+    unsnooze) unsnooze "$win" "$client" ;;
   esac
   return 0
 }
@@ -645,7 +713,9 @@ act() {
 # rows you could see: nothing hidden or off screen is touched).
 below() {
   rows=$(tmux show-option -gqv @sidebar_menu_rows)
-  printf '%s\n' $rows | cut -d= -f2 | sed -n "/^$1\$/,\$p" | sed 1d | grep '^@[0-9]'
+  for w in $(printf '%s\n' $rows | cut -d= -f2 | sed -n "/^$1\$/,\$p" | sed 1d | grep '^@[0-9]'); do
+    is_snoozed "$w" || echo "$w"           # not the ones under SNOOZED
+  done
   return 0
 }
 
@@ -768,10 +838,14 @@ case "$cmd" in
   sched) sched "$@" ;;
   keys) keys_mode "${1:-toggle}" ;;
   prs|inbox) prs "$@" ;;
+  snooze) snooze "$@" ;;
+  snooze-ask) snooze_ask "$@" ;;
+  unsnooze) unsnooze "$@" ;;
+  snoozed) snoozed "${1:-toggle}" ;;
   forget-inbox) forget_inbox ;;
   jump) jump "$@" ;;
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|prs|kill-windows" >&2; exit 2 ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|prs|snooze|snooze-ask|unsnooze|snoozed|kill-windows" >&2; exit 2 ;;
 esac
 exit 0

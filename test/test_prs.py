@@ -277,6 +277,113 @@ class Env(unittest.TestCase):
             stub.close()
 
 
+CLAUDE = """#!/bin/sh
+printf '%%s\\n' "$@" > "%(dir)s/claude-args"
+cat "%(dir)s/claude-out"
+"""
+
+
+class Themes(unittest.TestCase):
+    """Stacks from the branches; themes named by Haiku (a stub claude here)."""
+
+    def setUp(self):
+        self.stub = Stub()
+        shutil.rmtree(prs.DIR, ignore_errors=True)
+        with open(os.path.join(self.stub.dir, "claude"), "w") as f:
+            f.write(CLAUDE % {"dir": self.stub.dir})
+        os.chmod(os.path.join(self.stub.dir, "claude"), 0o755)
+        prs.refresh()
+        self.by = {p["number"]: p for p in prs.load()["prs"]}
+
+    def tearDown(self):
+        self.stub.close()
+
+    def answer(self, themes):
+        self.stub.answer("claude-out", "Here you go:\n" + json.dumps({"themes": themes}))
+
+    def asked(self):
+        with open(os.path.join(self.stub.dir, "claude-args")) as f:
+            return f.read()
+
+    def test_stack_from_branches(self):
+        top, bottom = self.by[430], self.by[412]
+        self.assertEqual(top["parent"], bottom["url"])
+        self.assertEqual((bottom["depth"], top["depth"]), (0, 1))
+        self.assertEqual(top["stack"], bottom["url"])
+        self.assertEqual(top["stack_size"], 2)
+        self.assertEqual(self.by[88]["stack"], "", "not stacked")
+
+    def test_stack_order(self):
+        order = [p["number"] for p in prs.stack_order([self.by[430], self.by[88], self.by[412]])]
+        self.assertEqual(order, [88, 412, 430], "the bottom of a stack first, its PRs together")
+
+    def test_haiku_names_themes_a_stack_as_one(self):
+        # Items: one per PR, the stack (#412, #430) as one. Find their numbers in the prompt.
+        self.answer([{"name": "Webhooks", "items": [1]}])
+        prs.assign_themes()
+        msg = self.asked()
+        self.assertIn("haiku", msg)
+        self.assertIn("a stack of 2 in acme/api:", msg)
+        self.assertIn("Retry webhook deliveries (feature-412)", msg)
+        self.assertIn("--tools", msg)
+
+    def number_of(self, msg, text):
+        for ln in msg.splitlines():
+            if text in ln and ln[:1].isdigit():
+                return int(ln.split(".")[0])
+        raise AssertionError("%r not asked about" % text)
+
+    def test_themes_then_only_new_prs_are_asked(self):
+        self.answer([])
+        prs.assign_themes()
+        msg = self.asked()
+        stack = self.number_of(msg, "a stack of 2")
+        web = [self.number_of(msg, "Move settings"), self.number_of(msg, "Add dark mode")]
+        self.answer([{"name": "Token handling", "items": [stack]}, {"name": "Web settings", "items": web}])
+        t = prs.assign_themes(regroup=True)
+        self.assertEqual(t["error"], "")
+        self.assertEqual(t["by_url"][self.by[412]["url"]], "Token handling")
+        self.assertEqual(t["by_url"][self.by[430]["url"]], "Token handling", "the stack goes together")
+        self.assertEqual(t["by_url"][self.by[90]["url"]], "Web settings")
+        # A later pass sends only what has no theme, with the themes so far.
+        self.answer([{"name": "Web settings", "items": [1]}])
+        prs.assign_themes()
+        msg = self.asked()
+        self.assertIn("Existing themes, with a PR of each:", msg)
+        self.assertIn("- Token handling: ", msg)
+        self.assertNotIn("Retry webhook deliveries", msg.split("PRs to sort")[1])
+
+    def test_rows_by_theme(self):
+        t = {self.by[n]["url"]: "Token handling" for n in (412, 430)}
+        t.update({self.by[n]["url"]: "Web settings" for n in (88, 90)})
+        rows = prs.rows_for(prs.load(), t)
+        out = [("H " if "header" in r and not r.get("sub") else "T ") + r["header"] if "header" in r
+               else r["pr"]["number"] for r in rows]
+        self.assertEqual(out[:3], ["H Your PRs", "T Token handling", 412])
+        self.assertEqual(out[3], 430, "stacked on #412: right under it")
+        self.assertIn("T Web settings", out)
+        self.assertLess(out.index("T Web settings"), out.index("H Review requested from you"))
+        self.assertEqual(out[-1], 21)
+        self.assertIn("T Not grouped yet", out)
+        text = prs.listing(prs.load(), themes=t)
+        self.assertIn("  ◇ Token handling (2)", text)
+        self.assertIn("↳ acme/api#430", text)
+
+    def test_no_claude(self):
+        os.remove(os.path.join(self.stub.dir, "claude"))
+        old = os.environ["PATH"]
+        os.environ["PATH"] = self.stub.dir
+        try:
+            t = prs.assign_themes()
+        finally:
+            os.environ["PATH"] = old
+        self.assertIn("needs Claude Code", t["error"])
+
+    def test_bad_answer(self):
+        self.stub.answer("claude-out", "Sorry, I can't.")
+        self.assertIn("could not group", prs.assign_themes()["error"])
+
+
 class Text(unittest.TestCase):
     def test_wide_characters(self):
         self.assertEqual(prs.swidth(prs.pad("修正 the bug", 8)), 8)

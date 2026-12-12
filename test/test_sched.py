@@ -82,5 +82,46 @@ class Schedules(unittest.TestCase):
         self.assertEqual(sched.when_label(ts(2026, 12, 24, 9, 0), now), "Dec 24")
 
 
+class Snooze(unittest.TestCase):
+    """"Remind me to come back": when it is."""
+    # Wednesday 2026-11-25, 15:10.
+    NOW = ts(2026, 11, 25, 15, 10)
+
+    def at(self, text):
+        t, label = sched.snooze_until(text, self.NOW)
+        return datetime.fromtimestamp(t).strftime("%a %H:%M"), label
+
+    def test_durations(self):
+        for text, mins in (("30m", 30), ("90", 90), ("1h30m", 90), ("in 2 hours", 120), ("1.5h", 90),
+                           ("2d", 2880), ("1 week", 10080), ("1h 15m", 75)):
+            t, _ = sched.snooze_until(text, self.NOW)
+            self.assertEqual(t - self.NOW, mins * 60, text)
+        self.assertEqual(self.at("30m")[1], "in 30m")
+        self.assertEqual(self.at("2h")[1], "17:10")
+
+    def test_clock_times(self):
+        self.assertEqual(self.at("5pm"), ("Wed 17:00", "17:00"))
+        self.assertEqual(self.at("at 17:30"), ("Wed 17:30", "17:30"))
+        self.assertEqual(self.at("9am"), ("Thu 09:00", "tomorrow 9:00"), "passed today: tomorrow's")
+        self.assertEqual(self.at("tonight")[0], "Wed 18:00")
+        self.assertEqual(self.at("noon")[0], "Thu 12:00")
+
+    def test_days(self):
+        self.assertEqual(self.at("tomorrow"), ("Thu 09:00", "tomorrow 9:00"))
+        self.assertEqual(self.at("tomorrow at 2pm")[0], "Thu 14:00")
+        self.assertEqual(self.at("fri"), ("Fri 09:00", "Fri 9:00"))
+        self.assertEqual(self.at("wed")[0], "Wed 09:00", "today's name: next week")
+        self.assertEqual(self.at("on mon at 10:30"), ("Mon 10:30", "Mon 10:30"))
+        self.assertEqual(self.at("next week"), ("Mon 09:00", "Mon 9:00"))
+        self.assertEqual(self.at("weekend")[0], "Sat 09:00")
+        t, label = sched.snooze_until("next wed", self.NOW)
+        self.assertEqual(label, "Dec 2 9:00")
+
+    def test_rejects(self):
+        for text in ("", "whenever", "0m", "today 9am", "30 parsecs"):
+            with self.assertRaises(ValueError, msg=text):
+                sched.snooze_until(text, self.NOW)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

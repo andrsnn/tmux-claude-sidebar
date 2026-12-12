@@ -13,6 +13,8 @@
 #   @claude_turn        which turn the verdict below belongs to
 #   @claude_verdict     wrapped | followup, from judge.py after a turn ends
 #   @claude_note        a few words on why
+#   @claude_snooze      (sidebar.sh snooze) cleared by your next prompt, or
+#                       when Claude needs you
 # Events: idle (SessionStart), prompt (UserPromptSubmit), working (after a
 # tool), needs (permission prompt), done (Stop), failed (StopFailure),
 # end (SessionEnd).
@@ -100,7 +102,7 @@ EOF
          set -w -t "$p" @claude_turn "$turn" \; set -uw -t "$p" @claude_verdict \; \
          set -uw -t "$p" @claude_note \; \
          set -w -t "$p" @claude_state working \; set -w -t "$p" @claude_updated "$now" \; \
-         set -uw -t "$p" @claude_hash
+         set -uw -t "$p" @claude_hash \; set -uw -t "$p" @claude_snooze
     # Scheduled runs (sched.py): the prompt it typed into a window you own
     # keeps the window marked; your own next prompt there clears the mark.
     sch=$(tmux display -p -t "$p" '#{@claude_sched_pending}|#{@claude_sched_owned}')
@@ -114,7 +116,9 @@ EOF
     # its time only change when the state really changes.
     tmux set -w -t "$p" @claude_pane "$p" \; set -w -t "$p" @claude_pid "$pid" \; \
          if -F -t "$p" "#{!=:#{@claude_state},$ev}" \
-         "set -w -t $p @claude_state $ev ; set -w -t $p @claude_updated $now ; set -uw -t $p @claude_hash" ;;
+         "set -w -t $p @claude_state $ev ; set -w -t $p @claude_updated $now ; set -uw -t $p @claude_hash"
+    # Claude needs you in a window you snoozed: it comes back to the list.
+    [ "$ev" = needs ] && tmux set -uw -t "$p" @claude_snooze ;;
   done|failed)
     input=$(cat)
     set_common

@@ -10,12 +10,13 @@ def iso(ago):
 
 
 def pr(repo, num, title, author="you", draft=False, decision=None, ci="SUCCESS", comments=0,
-       threads=(), reviews=(), requested=(), teams=(), assignees=(), updated=3600, mergeable="MERGEABLE"):
+       threads=(), reviews=(), requested=(), teams=(), assignees=(), updated=3600, mergeable="MERGEABLE",
+       base="main"):
     return {
         "number": num, "title": title, "url": "https://github.com/%s/pull/%d" % (repo, num),
         "isDraft": draft, "createdAt": iso(updated + 86400), "updatedAt": iso(updated),
         "author": {"login": author}, "repository": {"nameWithOwner": repo},
-        "headRefName": "feature-%d" % num, "baseRefName": "main",
+        "headRefName": "feature-%d" % num, "baseRefName": base,
         "reviewDecision": decision, "mergeable": mergeable,
         "comments": {"totalCount": comments},
         "reviewThreads": {"totalCount": len(threads), "nodes": [{"isResolved": r} for r in threads]},
@@ -33,8 +34,9 @@ APPROVED = pr("acme/api", 412, "Retry webhook deliveries", decision="APPROVED", 
 CHANGES = pr("acme/web", 88, "Move settings to the new form", decision="CHANGES_REQUESTED", ci="FAILURE",
              threads=(False, False), reviews=(("bob", "CHANGES_REQUESTED", 7200),), requested=("carol",),
              updated=5000)
+# Stacked on APPROVED (its base branch is #412's branch), as Graphite does.
 READY = pr("acme/api", 430, "Cache the token lookup", decision="REVIEW_REQUIRED", ci="PENDING",
-           requested=("alice",), teams=("core",), updated=9000)
+           requested=("alice",), teams=("core",), updated=9000, base="feature-412")
 NO_RULES = pr("acme/tools", 401, "Faster lint step", decision=None, reviews=(("dave", "APPROVED", 4000),),
               updated=20000)
 DRAFT = pr("acme/infra", 19, "Tighten the bucket policy", draft=True, ci=None, updated=90000)

@@ -24,6 +24,14 @@ your own (for example one that fetches the token first).
 
 `set -g @claude_sidebar_prs_every N`: refresh every N minutes while tmux runs
 (default 5; 0 turns that off; it still refreshes when you open it).
+
+Stacks (Graphite, or any PR whose base branch is another open PR's branch)
+are found from the branches. `g` in the popup groups by theme instead of by
+status: one small Haiku call (`claude -p --model haiku`, your login) names
+the themes, a stack always in one theme; after that only new PRs are sent
+to it. Off until you press `g` (kept); `G` regroups everything.
+
+    prs.py themes [--all]      group the new PRs (--all: every PR again)
 """
 import argparse
 import json
@@ -40,7 +48,8 @@ from datetime import datetime, timezone
 HOME = os.path.expanduser("~")
 DIR = os.path.join(HOME, ".tmux", "claude-sidebar-prs")
 F = {"data": os.path.join(DIR, "prs.json"), "summary": os.path.join(DIR, "summary.txt"),
-     "pid": os.path.join(DIR, "refresh.pid"), "tried": os.path.join(DIR, "tried")}
+     "pid": os.path.join(DIR, "refresh.pid"), "tried": os.path.join(DIR, "tried"),
+     "themes": os.path.join(DIR, "themes.json"), "tpid": os.path.join(DIR, "themes.pid")}
 # What gh needs to log in, from wherever your tmux wrapper put it.
 PASS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN",
         "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR")
@@ -263,7 +272,61 @@ def build(data):
         if p["author"] == me and "mine" not in p["lists"]:
             p["lists"].insert(0, "mine")
         p["status"] = status(p) if "mine" in p["lists"] else ""
+    stacks(prs)
     return {"login": me, "prs": prs}
+
+
+def stacks(prs):
+    """Stacked PRs (Graphite, or by hand): a PR whose base branch is another
+    open PR's head branch in the same repo sits on it. Sets on each PR:
+    "parent" (that PR's url), "depth" (0 at the bottom), "stack" (the bottom
+    PR's url, "" when not in a stack) and "stack_size"."""
+    by_head = {}
+    for p in prs:
+        if p.get("head"):
+            by_head.setdefault((p["repo"], p["head"]), p)
+    by_url = {p["url"]: p for p in prs}
+    for p in prs:
+        up = by_head.get((p["repo"], p.get("base", "")))
+        p["parent"] = up["url"] if up and up is not p else ""
+    for p in prs:
+        q, depth, seen = p, 0, {p["url"]}
+        while q["parent"] and q["parent"] in by_url and q["parent"] not in seen:
+            q = by_url[q["parent"]]
+            seen.add(q["url"])
+            depth += 1
+        p["depth"], p["stack"] = depth, q["url"]
+    size = {}
+    for p in prs:
+        size[p["stack"]] = size.get(p["stack"], 0) + 1
+    for p in prs:
+        p["stack_size"] = size[p["stack"]]
+        if p["stack_size"] < 2:
+            p["stack"], p["depth"] = "", 0
+    return prs
+
+
+def stack_order(prs):
+    """PRs with each stack together, bottom first (as a tree, in order)."""
+    kids, order, done = {}, [], set()
+    urls = {p["url"] for p in prs}
+    for p in prs:
+        if p.get("parent") in urls:
+            kids.setdefault(p["parent"], []).append(p)
+
+    def walk(p):
+        if p["url"] in done:
+            return
+        done.add(p["url"])
+        order.append(p)
+        for k in kids.get(p["url"], []):
+            walk(k)
+    for p in prs:
+        if p.get("parent") not in urls:
+            walk(p)
+    for p in prs:
+        walk(p)                    # anything left (a loop of branches)
+    return order
 
 
 SECTIONS = (("approved", "Approved"), ("changes", "Changes requested"),
@@ -376,6 +439,11 @@ def refresh(client=None):
         except GhError as e:
             d = dict(old, error=str(e))
         save(d)
+        # Grouping by theme: name the themes of new PRs (one small Haiku call).
+        if not d.get("error") and load_themes().get("on"):
+            urls = load_themes()["by_url"]
+            if any(p["url"] not in urls for p in d.get("prs") or []):
+                themes_bg()
         return d
     finally:
         try:
@@ -414,6 +482,171 @@ def auto():
         last = 0
     if time.time() - last >= mins * 60:
         refresh_bg()
+
+
+# ---- themes ----------------------------------------------------------------------
+# themes.json: {"on": bool, "by_url": {url: theme}, "at": time, "error": ""}.
+
+THEME_SYSTEM = (
+    "You sort a developer's open GitHub pull requests into themes: the project or "
+    "piece of work each belongs to, so related PRs are read together. Name each "
+    "theme in 1 to 4 plain words, specific to the work (\"Workload identity\", "
+    "\"SCIM provisioning\", \"CI hardening\"), not generic (\"Fixes\", \"Backend\"). "
+    "Use an existing theme name, spelled exactly the same, when a PR fits it. Put "
+    "each PR in exactly one theme; a PR that fits nothing else gets a theme of its "
+    "own. An item with several PRs is a stack: they go in one theme together. "
+    "Reply with JSON only, no other text: "
+    "{\"themes\": [{\"name\": \"...\", \"items\": [1, 2]}]}")
+
+
+def load_themes():
+    try:
+        with open(F["themes"]) as f:
+            t = json.load(f)
+        if isinstance(t, dict):
+            t.setdefault("by_url", {})
+            return t
+    except (OSError, ValueError):
+        pass
+    return {"on": False, "by_url": {}}
+
+
+def save_themes(t):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = F["themes"] + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(t, f)
+    os.replace(tmp, F["themes"])
+
+
+def theming():
+    try:
+        if time.time() - os.path.getmtime(F["tpid"]) > 180:
+            return False
+        with open(F["tpid"]) as f:
+            os.kill(int(f.read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def claude_cmd():
+    """The claude program itself, never a start command of yours: this runs
+    with nobody watching (one that asks for a password would hang)."""
+    exe = shutil.which("claude")
+    return [exe] if exe else None
+
+
+def ask_haiku(msg, timeout=120):
+    cmd = claude_cmd()
+    if not cmd:
+        raise GhError("grouping by theme needs Claude Code (claude) on your PATH")
+    env = dict(os.environ)
+    for k in ("TMUX_PANE", "TMUX"):
+        env.pop(k, None)
+    try:
+        r = subprocess.run(
+            cmd + ["-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
+                   "--strict-mcp-config", "--disable-slash-commands",
+                   "--settings", '{"disableAllHooks": true}', "--system-prompt", THEME_SYSTEM, msg],
+            stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=timeout, cwd=HOME)
+    except subprocess.TimeoutExpired:
+        raise GhError("Haiku took too long to group the PRs")
+    except OSError as e:
+        raise GhError("could not run claude: %s" % e)
+    out = r.stdout.decode("utf-8", "replace")
+    a, b = out.find("{"), out.rfind("}")
+    try:
+        doc = json.loads(out[a:b + 1]) if a >= 0 else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or not isinstance(doc.get("themes"), list):
+        tail = (r.stderr.decode("utf-8", "replace").strip().splitlines() or [out.strip()[:120]])[-1]
+        raise GhError("could not group by theme: %s" % (tail or "no answer from claude"))
+    return doc["themes"]
+
+
+def theme_items(prs, by_url):
+    """What to ask about: PRs (a stack as one item) with no theme yet. A PR
+    stacked with one that has a theme gets that theme without asking."""
+    items, groups = [], {}
+    for p in prs:
+        groups.setdefault(p.get("stack") or p["url"], []).append(p)
+    for key, ps in groups.items():
+        known = [by_url[p["url"]] for p in ps if p["url"] in by_url]
+        if known:
+            for p in ps:
+                by_url.setdefault(p["url"], known[0])
+            continue
+        items.append(stack_order(ps))
+    return items
+
+
+def assign_themes(regroup=False):
+    """Name the themes of the PRs that have none (all of them with regroup)."""
+    d = load()
+    prs = d.get("prs") or []
+    t = load_themes()
+    by_url = {} if regroup else {u: n for u, n in t["by_url"].items() if any(p["url"] == u for p in prs)}
+    items = theme_items(prs, by_url)
+    t["error"] = ""
+    if items:
+        names = sorted(set(by_url.values()))
+        lines = []
+        if names:
+            lines.append("Existing themes, with a PR of each:")
+            for n in names:
+                ex = next(p for p in prs if by_url.get(p["url"]) == n)
+                lines.append("- %s: %s" % (n, ex["title"]))
+            lines.append("")
+        lines.append("PRs to sort (repo, title, branch):")
+        for i, ps in enumerate(items, 1):
+            if len(ps) == 1:
+                p = ps[0]
+                lines.append("%d. %s: %s (%s)" % (i, p["repo"], p["title"], p.get("head", "")))
+            else:
+                lines.append("%d. a stack of %d in %s:" % (i, len(ps), ps[0]["repo"]))
+                lines += ["   - %s (%s)" % (p["title"], p.get("head", "")) for p in ps]
+        try:
+            for th in ask_haiku("\n".join(lines)):
+                name = " ".join(str((th or {}).get("name") or "").split())[:40]
+                for i in (th or {}).get("items") or []:
+                    if name and isinstance(i, int) and 1 <= i <= len(items):
+                        for p in items[i - 1]:
+                            by_url[p["url"]] = name
+        except GhError as e:
+            t["error"] = str(e)
+    t.update(by_url=by_url, at=int(time.time()))
+    save_themes(t)
+    return t
+
+
+def themes_now(regroup=False):
+    """assign_themes, once at a time, then redraw."""
+    if theming():
+        return
+    os.makedirs(DIR, exist_ok=True)
+    with open(F["tpid"], "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        assign_themes(regroup)
+    finally:
+        try:
+            os.remove(F["tpid"])
+        except OSError:
+            pass
+
+
+def themes_bg(regroup=False):
+    if theming():
+        return
+    args = [sys.executable, "-I", os.path.abspath(__file__), "themes"] + (["--all"] if regroup else [])
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def theme_of(p, by_url):
+    return by_url.get(p["url"]) or "Not grouped yet"
 
 
 # ---- one pull request's conversation ---------------------------------------------
@@ -569,30 +802,59 @@ def talk(p):
     return "%d · %d open" % (n, p["unresolved"]) if p["unresolved"] else str(n)
 
 
-def rows_for(d):
-    """The popup's rows: section headers and pull requests."""
+STATUS_ORDER = {"changes": 0, "approved": 1, "ready": 2, "draft": 3}
+
+
+def rows_for(d, themes=None):
+    """The popup's rows: section headers and pull requests. With themes
+    ({url: theme}): yours, then review requests, then assigned, each by theme,
+    a stack together, bottom first."""
     rows = []
-    for key, label, prs in sections(d.get("prs") or []):
-        if not prs and key in ("assigned",):
+    prs_all = d.get("prs") or []
+    if themes is None:
+        for key, label, prs in sections(prs_all):
+            if not prs and key in ("assigned",):
+                continue
+            rows.append({"header": label, "key": key, "count": len(prs)})
+            for p in prs:
+                rows.append({"pr": p, "key": key})
+        return rows
+    secs = dict((k, r) for k, _, r in sections(prs_all))
+    areas = (("mine", "Your PRs", secs["approved"] + secs["changes"] + secs["ready"] + secs["draft"]),
+             ("review", "Review requested from you", secs["review"]),
+             ("assigned", "Assigned to you", secs["assigned"]))
+    for area, label, prs in areas:
+        if not prs and area != "mine":
             continue
-        rows.append({"header": label, "key": key, "count": len(prs)})
+        rows.append({"header": label, "key": area, "count": len(prs)})
+        groups = {}
         for p in prs:
-            rows.append({"pr": p, "key": key})
+            groups.setdefault(theme_of(p, themes), []).append(p)
+        # The theme with the most recent change first; "not grouped" last.
+        order = sorted(groups, key=lambda n: (n == "Not grouped yet", -max(p["updated"] for p in groups[n])))
+        for name in order:
+            ps = sorted(groups[name], key=lambda p: (STATUS_ORDER.get(p.get("status"), 4), -p["updated"]))
+            rows.append({"header": name, "key": area, "count": len(ps), "sub": True})
+            for p in stack_order(ps):
+                rows.append({"pr": p, "key": p.get("status") or area if area == "mine" else area})
     return rows
 
 
-def listing(d, now=None):
-    """`prs.py list`: what the popup shows, as text."""
+def listing(d, now=None, themes=None):
+    """`prs.py list`: what the popup shows, as text (by theme with themes)."""
     out = []
     if d.get("error"):
         out.append("! " + d["error"])
-    for key, label, prs in sections(d.get("prs") or []):
-        out.append("%s (%d)" % (label, len(prs)))
-        for p in prs:
-            ci = CI.get(p["ci"], (" ", ""))[0]
-            out.append("  %s %s#%d %s  [%s] ci:%s  %s  %s" % (
-                MARK[key][0], p["repo"], p["number"], p["title"], who_column(p, key), ci,
-                talk(p) or "-", age(p["updated"], now)))
+    for r in rows_for(d, themes):
+        if "header" in r:
+            out.append("%s%s (%d)" % ("  ◇ " if r.get("sub") else "", r["header"], r["count"]))
+            continue
+        p, key = r["pr"], r["key"]
+        ci = CI.get(p["ci"], (" ", ""))[0]
+        tree = "  " * min(3, p.get("depth", 0) - 1) + "↳ " if themes is not None and p.get("depth") else ""
+        out.append("%s%s %s%s#%d %s  [%s] ci:%s  %s  %s" % (
+            "    " if themes is not None else "  ", MARK[key][0], tree, p["repo"], p["number"], p["title"],
+            who_column(p, key), ci, talk(p) or "-", age(p["updated"], now)))
     return "\n".join(out)
 
 
@@ -658,9 +920,14 @@ def ui(stdscr, args):
 
     d = load()
     mtime = os.path.getmtime(F["data"]) if os.path.exists(F["data"]) else 0
+    th = load_themes()
+    tmtime = os.path.getmtime(F["themes"]) if os.path.exists(F["themes"]) else 0
     if time.time() - (d.get("at") or 0) > STALE:
         refresh_bg(args.client)
+    elif th.get("on") and any(p["url"] not in th["by_url"] for p in d.get("prs") or []):
+        themes_bg()
     sel, top = 0, 0
+    sel_url, last_sig = "", None   # keeps the chosen PR when the rows change
     mode = "list"              # list | talk
     talk_rows, talk_sel, talk_top, talk_pr = [], 0, 0, None
     msg = ""
@@ -685,10 +952,22 @@ def ui(stdscr, args):
             m = 0
         if m != mtime:
             mtime, d = m, load()
-        rows = rows_for(d)
+        try:
+            m = os.path.getmtime(F["themes"])
+        except OSError:
+            m = 0
+        if m != tmtime:
+            tmtime, th = m, load_themes()
+        rows = rows_for(d, th["by_url"] if th.get("on") else None)
         idx = selectable(rows)
+        sig = [r["pr"]["url"] if "pr" in r else r["header"] for r in rows]
+        if sig != last_sig and sel_url:
+            # Other rows now (a refresh, g): stay on the same PR.
+            sel = next((i for i in idx if rows[i]["pr"]["url"] == sel_url), sel)
+        last_sig = sig
         if idx and sel not in idx:
             sel = idx[0]
+        sel_url = rows[sel]["pr"]["url"] if sel in idx else ""
         stdscr.erase()
         h, w = stdscr.getmaxyx()
 
@@ -710,6 +989,10 @@ def ui(stdscr, args):
             info += " · refreshing…"
         elif d.get("at"):
             info += " · refreshed %s ago" % age(d["at"])
+        if th.get("on"):
+            info += " · grouping by theme…" if theming() else " · by theme"
+        elif theming():
+            info += " · grouping by theme…"
         put(0, 11, info, dim)
         put(1, 1, "─" * (w - 3), dim)
         foot = h - 2
@@ -720,6 +1003,9 @@ def ui(stdscr, args):
                 body_top += 1
             elif d.get("warning"):
                 put(body_top, 1, "some PRs are hidden: " + d["warning"], pal["warn"])
+                body_top += 1
+            if th.get("on") and th.get("error"):
+                put(body_top, 1, "! " + th["error"] + "  (G tries again)", pal["warn"])
                 body_top += 1
             if not rows or (not idx and not d.get("at")):
                 put(body_top + 1, 3, "Loading your pull requests…" if refreshing() or not d.get("error")
@@ -742,7 +1028,11 @@ def ui(stdscr, args):
             y = body_top
             for i in range(top, min(len(rows), top + view)):
                 r = rows[i]
-                if "header" in r:
+                if "header" in r and r.get("sub"):
+                    # A theme.
+                    a = dim if r["header"] == "Not grouped yet" else pal["warn"]
+                    put(y, 2, "◇ %s  %d" % (r["header"], r["count"]), a)
+                elif "header" in r:
                     a = pal["magenta"] | bold if r["key"] == "review" else pal["cyan"] | bold
                     put(y, 1, "%s  %d" % (r["header"], r["count"]), a)
                     if not r["count"]:
@@ -757,7 +1047,10 @@ def ui(stdscr, args):
                     put(y, line_x, " " * (w - 3), base)
                     put(y, line_x + 1, mk, base | pal.get(mc, 0))
                     x = line_x + 3
-                    put(y, x, pad("%s#%d" % (p["repo"].split("/")[-1], p["number"]), wr), base | dim)
+                    tree = ""
+                    if th.get("on") and p.get("depth"):
+                        tree = "  " * min(3, p["depth"] - 1) + "↳ "     # on the PR above it
+                    put(y, x, pad(tree + "%s#%d" % (p["repo"].split("/")[-1], p["number"]), wr), base | dim)
                     x += wr + 1
                     t = p["title"] + (" (draft)" if p["draft"] and key not in ("draft",) else "")
                     put(y, x, pad(t, wtitle), base | (bold if key in ("changes", "review") else 0))
@@ -776,7 +1069,12 @@ def ui(stdscr, args):
             if sel in idx:
                 p, key = rows[sel]["pr"], rows[sel]["key"]
                 put(foot - 5, 1, "%s#%d  %s" % (p["repo"], p["number"], p["title"]), bold)
-                bits = ["%s → %s" % (p["head"], p["base"]) if p["head"] else "", "by " + p["author"],
+                stk = ""
+                if p.get("stack"):
+                    under = next((q for q in d.get("prs") or [] if q["url"] == p.get("parent")), None)
+                    stk = "stack %d of %d%s" % (p["depth"] + 1, p["stack_size"],
+                                                ", on #%d" % under["number"] if under else "")
+                bits = ["%s → %s" % (p["head"], p["base"]) if p["head"] else "", stk, "by " + p["author"],
                         {"SUCCESS": "CI passing", "FAILURE": "CI failing", "ERROR": "CI failing",
                          "PENDING": "CI running", "EXPECTED": "CI waiting"}.get(p["ci"], ""),
                         {"CONFLICTING": "conflicts with %s" % (p["base"] or "base")}.get(p["mergeable"], ""),
@@ -798,7 +1096,8 @@ def ui(stdscr, args):
                     tl += "  ·  assigned: " + ", ".join(p["assignees"])
                 put(foot - 2, 1, tl, dim)
                 put(foot - 1, 1, p["url"], pal["cyan"])
-            keys = "↑↓ choose   ↵ comments   o open in browser   y copy link   r refresh   Tab next section   Esc close"
+            keys = ("↑↓ choose   ↵ comments   o open   y copy link   r refresh   Tab next   %s   Esc close"
+                    % ("g by status  G regroup" if th.get("on") else "g by theme"))
         else:
             # One pull request's reviews and comments, newest first.
             p = talk_pr
@@ -903,10 +1202,21 @@ def ui(stdscr, args):
                 heads = [i for i, r in enumerate(rows) if "header" in r and r["count"]]
                 nxt = [i for i in heads if i > sel] or heads
                 if nxt:
-                    sel = nxt[0] + 1
+                    sel = next((i for i in idx if i > nxt[0]), sel)
             elif k == "r":
                 refresh_bg(args.client)
                 msg = "refreshing…"
+            elif k in ("g", "G"):
+                th = load_themes()
+                th["on"] = True if k == "G" else not th.get("on")
+                save_themes(th)
+                tmtime = os.path.getmtime(F["themes"])
+                if k == "G":
+                    themes_bg(regroup=True)
+                    msg = "grouping every PR by theme again (Haiku)…"
+                elif th["on"] and any(p["url"] not in th["by_url"] for p in d.get("prs") or []):
+                    themes_bg()
+                    msg = "grouping by theme (Haiku)…"
             elif k in ("o", "y") and sel in idx:
                 url = rows[sel]["pr"]["url"]
                 msg = open_url(url) or "opened %s" % url if k == "o" else copy_url(url)
@@ -944,7 +1254,8 @@ def main():
     r.add_argument("--bg", action="store_true")
     r.add_argument("--client", default="")
     sub.add_parser("auto")
-    sub.add_parser("list")
+    sub.add_parser("list").add_argument("--themes", action="store_true")
+    sub.add_parser("themes").add_argument("--all", action="store_true")
     sub.add_parser("summary")
     cm = sub.add_parser("comments")
     cm.add_argument("repo")
@@ -962,7 +1273,16 @@ def main():
     elif a.cmd == "summary":
         write_summary()
     elif a.cmd == "list":
-        print(listing(load()))
+        print(listing(load(), themes=load_themes()["by_url"] if a.themes else None))
+    elif a.cmd == "themes":
+        t = load_themes()
+        if not t.get("on"):
+            t["on"] = True
+            save_themes(t)
+        themes_now(a.all)
+        t = load_themes()
+        if t.get("error"):
+            sys.exit(t["error"])
     elif a.cmd == "comments":
         try:
             for e in conversation(a.repo, a.number):

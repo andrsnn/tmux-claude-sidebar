@@ -290,6 +290,12 @@ def run(c, work, proj):
     cur = current_window()
     sb = wait(lambda: sidebar_panes(cur) and sidebar_panes(cur)[0])
     wait(lambda: row_of(sb, "close window") is not None)
+    # A new window's sidebar can still be settling: click once its rows stay put.
+    def settled():
+        r_ = row_of(sb, "close window")
+        time.sleep(0.4)
+        return r_ is not None and row_of(sb, "close window") == r_
+    wait(settled, 4)
     c.buf = b""
     c.click(3, row_of(sb, "close window"))
     check("4. the & row shows the kill-window confirm",
@@ -407,6 +413,7 @@ def run(c, work, proj):
     keys_checks(c, W)
     stale_checks(c, W)
     menu_checks(c, W)
+    snooze_checks(c, W)
     search_checks(c, W)
     judge_checks(c, W)
     sched_checks(c, W)
@@ -545,7 +552,8 @@ def clear_states():
         for o in ("@claude_state", "@claude_pid", "@claude_updated", "@claude_prompt",
                   "@claude_prompt_at", "@claude_transcript", "@claude_pane", "@claude_hash",
                   "@claude_hash_at", "@claude_turn", "@claude_verdict", "@claude_note",
-                  "@claude_sched", "@claude_sched_run", "@claude_sched_pending", "@claude_rang"):
+                  "@claude_sched", "@claude_sched_run", "@claude_sched_pending", "@claude_rang",
+                  "@claude_snooze"):
             tmux("set", "-uw", "-t", w, o, check=False)
 
 
@@ -937,6 +945,137 @@ def menu_checks(c, W):
     finally:
         tmux("set", "-gu", "@claude_sidebar_sort")
         clear_states()
+
+
+def snooze_checks(c, W):
+    """Remind me to come back: right-click, the SNOOZED folder, back when due."""
+    clear_states()
+    tmux("set", "-g", "@claude_sidebar_sort", "index")
+    sh = os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh")
+    sched = os.path.join(HOME, ".tmux", "sidebar", "sched.py")
+    cur = current_window()
+    target = [w for w in windows() if w != cur][0]
+    name = fmt(target, "#{window_name}")
+    snz = lambda: fmt(target, "#{@claude_snooze}")
+    folder = lambda: next((l for l in sidebar_lines() if "⏾ SNOOZED" in l), "")
+    sbp = lambda: sidebar_panes(current_window())[0]
+    client = lambda: tmux("list-clients", "-F", "#{client_name}").split()[0]
+
+    def right_click(x, y):
+        c.buf = b""
+        c.send("\x1b[<2;%d;%dM" % (x + 1, y + 1))
+        c.send("\x1b[<2;%d;%dm" % (x + 1, y + 1))
+
+    def label_x():
+        # The status label, as sidebar.sh click measures it.
+        pw = int(fmt(sbp(), "#{pane_width}"))
+        return int(fmt(sbp(), "#{pane_left}")) + 5 + max(4, pw - 23) + 1
+
+    try:
+        tmux("set", "-w", "-t", target, "@claude_state", "done")
+        tmux("set", "-w", "-t", target, "@claude_updated", str(int(time.time()) - 60))
+        y = wait(lambda: name_rows([name])[0], 3)
+        right_click(5, y)
+        check("snooze: the right-click menu offers Remind me in 1 hour / 3 hours / tomorrow / later",
+              wait(lambda: all(s in c.buf for s in (b"Remind me in 1 hour", b"Remind me in 3 hours",
+                                                     b"Remind me tomorrow at 9:00", b"Remind me later")), 3)
+              and b"Bring back now" not in c.buf, c.buf[-500:])
+        t0 = int(time.time())
+        c.send("1")
+        check("snooze: Remind me in 1 hour snoozes it until then",
+              wait(lambda: snz().isdigit() and abs(int(snz()) - (t0 + 3600)) <= 5, 3), snz())
+        check("snooze: and says when it comes back", wait(lambda: b"snoozed, back" in c.buf, 3), c.buf[-300:])
+        check("snooze: it leaves the window list",
+              wait(lambda: name_rows([name])[0] is None, 3), "\n".join(sidebar_lines()))
+        check("snooze: a SNOOZED line shows how many and when the next one is back",
+              wait(lambda: "⏾ SNOOZED 1 · next in 59m" in folder() and folder().rstrip().endswith("[show]"), 3),
+              folder())
+        check("snooze: never counted as stale", target not in tmux_out([sh, "stale", "list", "work"]))
+
+        # The folder: click to open it; a row goes there, its ⏾ brings it back.
+        c.click(int(fmt(sbp(), "#{pane_left}")) + 3, row_of(sbp(), "⏾ SNOOZED"))
+        check("snooze: clicking SNOOZED shows the snoozed windows",
+              wait(lambda: folder().rstrip().endswith("[hide]") and name_rows([name])[0] is not None, 3)
+              and tmux("show", "-gqv", "@claude_sidebar_snoozed_open") == "on", "\n".join(sidebar_lines()))
+        y = name_rows([name])[0]
+        check("snooze: ...each with when it comes back", "⏾ in 59m" in sidebar_lines()[y], sidebar_lines()[y])
+        check("snooze: ...below the SNOOZED line", y > row_of(sbp(), "⏾ SNOOZED"))
+        right_click(5, y)
+        check("snooze: right-click on a snoozed window offers Bring back now",
+              wait(lambda: b"Bring back now" in c.buf, 3), c.buf[-400:])
+        c.send("\x1b")
+        time.sleep(0.3)
+        c.click(int(fmt(sbp(), "#{pane_left}")) + 6, y)
+        check("snooze: clicking a snoozed window goes there (it stays snoozed)",
+              wait(lambda: current_window() == target, 3) and snz() != "")
+        check("snooze: ...and it is shown, marked, while you are in it",
+              wait(lambda: any((" %s " % name) in l and "⏾ in" in l and l.startswith("▌") for l in sidebar_lines()), 3),
+              "\n".join(sidebar_lines()))
+        tmux("select-window", "-t", cur)
+        wait(lambda: current_window() == cur, 3)
+        y = wait(lambda: name_rows([name])[0], 3)
+        c.click(label_x(), y)
+        check("snooze: clicking its ⏾ brings it back to the list, without going there",
+              wait(lambda: snz() == "", 3) and current_window() == cur)
+        check("snooze: no SNOOZED line when nothing is snoozed",
+              wait(lambda: folder() == "", 3), "\n".join(sidebar_lines()))
+
+        # From a shell, and "Remind me later..." with your own time.
+        subprocess.run([sh, "snooze", "2h", target], env=tmux_env())
+        check("snooze: sidebar.sh snooze 2h <window> works from a shell",
+              snz().isdigit() and abs(int(snz()) - (int(time.time()) + 7200)) <= 5, snz())
+        subprocess.run([sh, "unsnooze", target], env=tmux_env())
+        check("snooze: sidebar.sh unsnooze brings it back", snz() == "")
+        # Wait for the redraw: until then its row is still under SNOOZED.
+        wait(lambda: folder() == "" and name_rows([name])[0] is not None, 3)
+        time.sleep(0.3)
+        y = wait(lambda: name_rows([name])[0], 3)
+        right_click(5, y)
+        wait(lambda: b"Remind me later" in c.buf, 3)
+        c.send("l")
+        check("snooze: Remind me later... asks when", wait(lambda: b"Remind me in or at" in c.buf, 3), c.buf[-300:])
+        c.send("tomorrow\r")
+        want = subprocess.run(["python3", "-I", sched, "until", "tomorrow"], env=tmux_env(),
+                              capture_output=True, text=True).stdout.split()[0]
+        check("snooze: ...and takes words: tomorrow is 9:00 tomorrow", wait(lambda: snz() == want, 3),
+              "%s vs %s" % (snz(), want))
+        c.buf = b""
+        subprocess.run([sh, "snooze", "whenever", target, client()], env=tmux_env())
+        check("snooze: a time it can't read is said, and changes nothing",
+              wait(lambda: b"Can't snooze" in c.buf, 3) and snz() == want, c.buf[-200:])
+
+        # Back when due: unread, up the list, and a message.
+        tmux("set", "-w", "-t", target, "@claude_snooze", str(int(time.time()) - 1))
+        c.buf = b""
+        subprocess.run(["python3", "-I", sched, "tick"], env=tmux_env())
+        check("snooze: when it is due it comes back, unread",
+              snz() == "" and fmt(target, "#{@claude_state}") == "review", fmt(target, "#{@claude_state}"))
+        check("snooze: ...with a message", wait(lambda: b"Back from snooze" in c.buf, 3), c.buf[-300:])
+        check("snooze: ...in the window list again", wait(lambda: name_rows([name])[0] is not None, 3))
+
+        # Your next prompt there, or Claude needing you there, brings it back early.
+        pa = main_pane(target)
+        subprocess.run([sh, "snooze", "3h", target], env=tmux_env())
+        run_hook(pa, "prompt", {"prompt": "carry on"})
+        check("snooze: your next prompt in it brings it back", snz() == "", snz())
+        subprocess.run([sh, "snooze", "3h", target], env=tmux_env())
+        run_hook(pa, "needs")
+        check("snooze: Claude needing you there brings it back", snz() == "", snz())
+        tmux("set", "-w", "-t", target, "@claude_state", "done")
+        subprocess.run([sh, "snooze", "3h", target], env=tmux_env())
+        run_hook(pa, "working")
+        check("snooze: ...but not Claude working", snz() != "")
+    finally:
+        c.send("\x1b")                     # a prompt left open would eat later keys
+        subprocess.run([sh, "unsnooze", target], env=tmux_env())
+        tmux("set", "-gu", "@claude_sidebar_snoozed_open")
+        tmux("set", "-gu", "@claude_sidebar_sort")
+        tmux("select-window", "-t", cur, check=False)
+        clear_states()
+
+
+def tmux_out(cmd):
+    return subprocess.run(cmd, env=tmux_env(), capture_output=True, text=True).stdout
 
 
 def search_checks(c, W):
@@ -1628,7 +1767,11 @@ def prs_checks(c, W):
                 % (log, stub, stub))
     with open(os.path.join(stub, "opener"), "w") as f:
         f.write('#!/bin/sh\necho "$1" >> %s\n' % opened)
-    for x in ("gh", "opener"):
+    # Haiku, for grouping by theme: every PR in one made-up theme.
+    with open(os.path.join(stub, "claude"), "w") as f:
+        f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s/claude-args\n'
+                'echo \'{"themes": [{"name": "Made-up theme", "items": [1, 2, 3, 4, 5, 6, 7, 8]}]}\'\n' % stub)
+    for x in ("gh", "opener", "claude"):
         os.chmod(os.path.join(stub, x), 0o755)
     server_path = tmux("show-environment", "-g", "PATH").partition("=")[2]
     tmux("set-environment", "-g", "PATH", stub + os.pathsep + ENV["PATH"])
@@ -1716,6 +1859,21 @@ def prs_checks(c, W):
         c.click(int(fmt(sb, "#{pane_left}")) + prline().index("MY PRS"), y)
         check("prs: clicking the MY PRS line opens the popup", wait(lambda: b"Review requested from you" in c.buf, 4),
               c.buf[-200:])
+        check("prs: no Claude call until you ask for themes", not os.path.exists(os.path.join(stub, "claude-args")))
+        c.buf = b""
+        c.send("g")
+        check("prs: g groups by theme, named by Haiku",
+              wait(lambda: "◇ Made-up theme".encode() in c.buf and b"Your PRs" in c.buf, 6), c.buf[-400:])
+        args_ = open(os.path.join(stub, "claude-args")).read() if os.path.exists(os.path.join(stub, "claude-args")) else ""
+        check("prs: ...one small Haiku call, no tools, the stack sent as one",
+              "--model\nhaiku" in args_ and "--tools\n\n" in args_ and "a stack of 2 in acme/api" in args_, args_[:300])
+        check("prs: ...a stacked PR right under the one it is on",
+              wait(lambda: "↳ api#430".encode() in c.buf, 3), c.buf[-300:])
+        check("prs: ...and kept for next time", json.load(open(os.path.join(box, "themes.json"))).get("on") is True)
+        c.buf = b""
+        c.send("g")
+        check("prs: g again: by status", wait(lambda: b"Approved" in c.buf and b"Ready for review" in c.buf, 3),
+              c.buf[-300:])
         c.send("\x1b")
         time.sleep(0.4)
 
