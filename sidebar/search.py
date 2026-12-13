@@ -22,8 +22,8 @@ import unicodedata
 from datetime import datetime
 
 STATE_LABEL = {
-    "needs": "! needs you", "review": "◆ unread", "followup": "◆ unread",
-    "todo": "↩ to do", "working": "● working", "done": "", "idle": "", "": "",
+    "needs": "! needs you", "review": "◆ unread", "followup": "↩ not done ☐",
+    "todo": "↩ not done", "working": "● working", "done": "", "idle": "", "": "",
 }
 TIER = {"needs": 0, "review": 1, "followup": 1, "todo": 2, "working": 3}
 
@@ -69,8 +69,8 @@ def windows():
         w.update(id=wid, where=where, updated=as_int(w["updated"]),
                  prompt_at=as_int(w["prompt_at"]))
         if w["verdict"] == "followup":
-            # Not wrapped up: "follow up" while unread, "to do" once read.
-            w["state"] = {"review": "followup", "done": "todo"}.get(w["state"], w["state"])
+            # Not done: "followup" while unread, "todo" once read.
+            w["state"] = {"review": "followup", "done": "todo", "idle": "todo"}.get(w["state"], w["state"])
         out.append(w)
     return out
 

@@ -92,11 +92,13 @@ stlabel() {
   case "$1" in
     working) st="${BLUE}● working${R}  " ;;
     needs)   st="${BYELLOW}! needs you${R}" ;;
-    # Finished, and you have not answered it or marked it read. The box
-    # marks it read (sidebar.sh click); why it needs you, if it does: search.
-    review|followup) st="${YELLOW}◆ unread ☐${R} " ;;
-    # Read, and Claude is waiting on your answer or decision.
-    todo)    st="${MAGENTA}↩ to do${R}    " ;;
+    # Finished and done, and you have not answered it or marked it read.
+    # The box marks it read (sidebar.sh click).
+    review)  st="${YELLOW}◆ unread ☐${R} " ;;
+    # Not done (the AI check, an error, or you said so): Claude is waiting
+    # on your answer or decision, or left part of it. Unread: the box.
+    followup) st="${MAGENTA}↩ not done${YELLOW}☐${R}" ;;
+    todo)    st="${MAGENTA}↩ not done${R} " ;;
     # Snoozed: comes back in $2 seconds (the ⏾ brings it back now).
     snoozed) age_ "$2"; fit_ "⏾ in $A" 11; st="${CYAN}${F}${R}" ;;
     # Nothing needed (done, idle), or no Claude Code in this window.
@@ -209,11 +211,11 @@ EOF
       fi
     fi
     # ("review" becomes "done" when you answer it or mark it read: sidebar.sh read.)
-    # A finished turn the judge says is not wrapped up: "follow up" while
-    # unread, "to do" once read.
+    # A finished turn that is not done (verdict followup): "not done" with
+    # the unread box while unread ("followup"), without it once read ("todo").
     disp=$state
     if [ "$verdict" = followup ]; then
-      case "$state" in review) disp=followup ;; done) disp=todo ;; esac
+      case "$state" in review) disp=followup ;; done|idle) disp=todo ;; esac
     fi
     if [ "$sortmode" = index ]; then
       tier=0 key=0

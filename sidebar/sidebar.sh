@@ -27,7 +27,9 @@
 #   sidebar.sh save-double-click      keep tmux's own double-click elsewhere
 #   sidebar.sh read-key               bind prefix u and U, unless yours
 #   sidebar.sh save-right-click       keep tmux's own right-click elsewhere
-#   sidebar.sh wrapped <window>       mark a follow-up as wrapped up
+#   sidebar.sh wrapped <window>       mark a "not done" window as done (and read)
+#   sidebar.sh notdone [window]       mark it "not done" (Claude left it
+#                                     unfinished); no window: this one
 #   sidebar.sh judge on|off|toggle|load   the AI wrapped-up / follow-up check (off by default)
 #   sidebar.sh sched <client> [add|<task id>]  the scheduled tasks popup
 #   sidebar.sh keys position|index|toggle|load  what prefix 1-9 jump to: the
@@ -453,6 +455,16 @@ snoozed() {
   return 0
 }
 
+# Not done: Claude left it unfinished or is waiting on you, what the AI
+# check decides when it is on. Read or unread stays as it is.
+notdone() {
+  win=$(this_window "$1")
+  [ -n "$win" ] || return 0
+  tmux set -w -t "$win" @claude_verdict followup \; set -w -t "$win" @claude_note "marked not done by you"
+  wake
+  return 0
+}
+
 # prefix 1-9: tmux's window numbers (default), or the rows of the list.
 keys_mode() {
   m="$1"
@@ -692,6 +704,7 @@ act() {
     unread) unread_win "$win" ;;
     wrapped) wrapped "$win" ;;
     wrapped-all) wrapped all ;;
+    notdone) notdone "$win" ;;
     up|down|top) move "$win" "$what" ;;
     rename)
       tmux command-prompt -t "$client" -p "Rename window:" "rename-window -t $win -- '%%'" ;;
@@ -834,6 +847,7 @@ case "$cmd" in
   read-key) read_key ;;
   save-right-click) save_right_click ;;
   wrapped) wrapped "$@" ;;
+  notdone) notdone "$@" ;;
   judge) judge "${1:-toggle}" ;;
   sched) sched "$@" ;;
   keys) keys_mode "${1:-toggle}" ;;
@@ -846,6 +860,6 @@ case "$cmd" in
   jump) jump "$@" ;;
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|judge|sched|keys|jump|stale|prs|snooze|snooze-ask|unsnooze|snoozed|kill-windows" >&2; exit 2 ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|notdone|judge|sched|keys|jump|stale|prs|snooze|snooze-ask|unsnooze|snoozed|kill-windows" >&2; exit 2 ;;
 esac
 exit 0

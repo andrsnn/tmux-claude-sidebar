@@ -979,8 +979,8 @@ def clip(text, width):
     return "".join(out)
 
 
-STATE_LABEL = {"needs": "! needs you", "review": "◆ unread", "followup": "◆ unread",
-               "todo": "↩ to do", "working": "● working", "done": "✓ finished",
+STATE_LABEL = {"needs": "! needs you", "review": "◆ unread", "followup": "↩ not done ☐",
+               "todo": "↩ not done", "working": "● working", "done": "✓ finished",
                "idle": "✓ finished"}
 
 

@@ -1176,8 +1176,9 @@ def judge_checks(c, W):
           "fix the flaky login test" in calls and "Want me to open a PR?" in calls)
     tname = fmt(t, "#{window_name}")[:10]
     row = lambda: next((l for l in sidebar_lines() if tname in l and "×" in l), "")
-    check("judge: unread and not wrapped up -> still just 'unread' (status only, no reason)",
-          wait(lambda: fmt(t, "#{@claude_verdict}") == "followup" and "◆ unread" in row(), 5)
+    check("judge: unread and not done -> '↩ not done☐', told apart from a plain unread (no reason shown)",
+          wait(lambda: fmt(t, "#{@claude_verdict}") == "followup" and "↩ not done☐" in row()
+               and "◆ unread" not in row(), 5)
           and not any("asks whether to open" in l for l in sidebar_lines()), "\n".join(sidebar_lines()))
     check("judge: an unread follow-up turns its tab yellow",
           "bg=#f9e2af" in fmt(t, "#{E:window-status-format}").lower())
@@ -1186,10 +1187,11 @@ def judge_checks(c, W):
           tmux("show", "-pqv", "-t", sidebar_panes(cur)[0], "@sidebar_rows"))
     tmux("select-window", "-t", t)
     time.sleep(1)
-    check("judge: looking at it leaves it unread", "◆ unread" in row(), "\n".join(sidebar_lines()))
+    check("judge: looking at it leaves it unread", "↩ not done☐" in row(), "\n".join(sidebar_lines()))
     subprocess.run([os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh"), "read", t], env=tmux_env())
-    check("judge: once read, it is 'to do' (read, not done)",
-          wait(lambda: "↩ to do" in row() and "unread" not in row(), 3), "\n".join(sidebar_lines()))
+    check("judge: once read, it is '↩ not done' without the unread box",
+          wait(lambda: "↩ not done" in row() and "☐" not in row() and "unread" not in row(), 3),
+          "\n".join(sidebar_lines()))
     tmux("select-window", "-t", cur)
     other = [w for w in ws if w not in (t, cur)][-1]
     tmux("set", "-w", "-t", other, "@claude_state", "done")
@@ -1199,24 +1201,40 @@ def judge_checks(c, W):
 
     def follow_first():
         lines = sidebar_lines()
-        f = [i for i, l in enumerate(lines) if "↩ to do" in l]
+        f = [i for i, l in enumerate(lines) if "↩ not done" in l]
         d = [i for i, l in enumerate(lines) if oname in l and "×" in l]
         return f and d and f[0] < d[0]
-    check("judge: a 'to do' sorts above done windows, even newer ones",
+    check("judge: a 'not done' sorts above done windows, even newer ones",
           wait(follow_first, 3), "\n".join(sidebar_lines()))
     check("judge: the tab is not yellow once seen",
           "#f9e2af" not in fmt(t, "#{E:window-status-format}").lower())
 
-    # Right-click > Mark as wrapped up.
+    # Right-click > Mark as done.
     y = name_rows([fmt(t, "#{window_name}")])[0]
     c.buf = b""
     c.send("\x1b[<2;6;%dM" % (y + 1))
     c.send("\x1b[<2;6;%dm" % (y + 1))
-    check("judge: menu offers 'Mark as wrapped up'", wait(lambda: b"Mark as wrapped up" in c.buf, 3))
+    check("judge: menu offers 'Mark as done'", wait(lambda: b"Mark as done" in c.buf, 3)
+          and b"Mark as not done" not in c.buf, c.buf[-300:])
     c.send("w")
-    check("judge: marking it wrapped up -> quiet",
+    check("judge: marking it done -> quiet",
           wait(lambda: fmt(t, "#{@claude_verdict}") == "wrapped" and "↩" not in row(), 3),
           "\n".join(sidebar_lines()))
+    # And the other way: you say it is not done.
+    wait(lambda: "=done=wrapped=" in tmux("show", "-pqv", "-t", sidebar_panes(cur)[0], "@sidebar_rows"), 3)
+    y = name_rows([fmt(t, "#{window_name}")])[0]
+    c.buf = b""
+    c.send("\x1b[<2;6;%dM" % (y + 1))
+    c.send("\x1b[<2;6;%dm" % (y + 1))
+    check("judge: menu offers 'Mark as not done' on a done window",
+          wait(lambda: b"Mark as not done" in c.buf, 3), c.buf[-300:])
+    c.send("f")
+    check("judge: marking it not done -> '↩ not done' (read stays read)",
+          wait(lambda: fmt(t, "#{@claude_verdict}") == "followup" and "↩ not done" in row() and "☐" not in row(), 3)
+          and fmt(t, "#{@claude_note}") == "marked not done by you", "\n".join(sidebar_lines()))
+    subprocess.run([os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh"), "unread", t], env=tmux_env())
+    check("judge: ...and unread again: '↩ not done☐'", wait(lambda: "↩ not done☐" in row(), 3), row())
+    subprocess.run([os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh"), "wrapped", t], env=tmux_env())
 
     answer("WRAPPED: tests pass, nothing pending\n")
     turn("All done: the flaky test is fixed and CI is green.")

@@ -21,13 +21,17 @@ From the top:
 - **One row per window**: its number, name, Claude Code status, how long
   ago that status changed, and a `×` to close it. The orange bar marks the
   window you are in.
-- **Status**, one of four, in this order:
+- **Status**, in this order. The `☐` always means unread (click it to mark
+  it read); the word says whether the work is done:
   - `! needs you` (bold yellow): Claude is stopped at a permission prompt or
     a question.
-  - `◆ unread ☐` (yellow): Claude finished, and you have not answered it
-    or marked it read yet. Click the `☐` to mark it read.
-  - `↩ to do` (magenta): you have read it, and Claude is waiting on your
-    answer or decision (see "Wrapped up, or come back to it?" below).
+  - `◆ unread ☐` (yellow): Claude finished the work, and you have not
+    answered it or marked it read yet.
+  - `↩ not done☐` (magenta, unread) and `↩ not done` (read): Claude did not
+    finish: it is waiting on your answer or decision, hit an error, or left
+    part of it undone. Set by the AI check if you turn it on (see "Done, or
+    come back to it?" below), by an error, or by you (right-click, "Mark as
+    not done").
   - `● working` (blue): Claude is busy.
   - No label: nothing is needed from you (finished and read, or not started).
 - **`[× close N stale (1d+)]`**, under the list when any window's status has
@@ -49,8 +53,8 @@ From the top:
 
 - **Status per window**: `working` after you send a prompt, `needs you` when
   Claude asks for permission or asks you a question, `unread` when it
-  finishes, then no label once you have read it (or `to do` if it is
-  waiting on you).
+  finishes (`not done` when Claude did not finish), then no label once you
+  have read it (`not done` stays until it is done).
 - **Unread until you deal with it**: a turn that ends shows `◆ unread ☐` and
   turns its tab in the status bar yellow, even in the window you are looking
   at. Looking at it does not mark it read; only these do:
@@ -83,21 +87,23 @@ From the top:
   it back early. The window keeps running the whole time; only the list
   hides it. From a shell: `~/.tmux/sidebar/sidebar.sh snooze 2h` (this
   window; add a window id for another) and `sidebar.sh unsnooze`.
-- **Wrapped up, or come back to it?** Off by default, since nothing in the
+- **Done, or come back to it?** Off by default, since nothing in the
   sidebar runs Claude unless you ask: turn it on from the right-click menu
   or with `~/.tmux/sidebar/sidebar.sh judge on`. Then, when a turn ends, a
   short call to Claude (`claude -p --model haiku`, with your existing login) reads
   your last prompt and Claude's final message and decides. Only a turn that
   cannot go on without you counts: Claude needs an answer or decision, hit a
   blocker or error, or left part of the request undone. An optional offer at
-  the end ("Want me to also open a PR?") does not. Once you have read
-  such a turn it shows `↩ to do` until you send another prompt or right-click
-  it and choose "Mark as wrapped up" ("Mark all to-dos done" clears them
-  all). It costs one small Haiku request per
+  the end ("Want me to also open a PR?") does not. Such a turn shows
+  `↩ not done☐` instead of `◆ unread ☐`, and `↩ not done` once read, until
+  you send another prompt or right-click it and choose "Mark as done"
+  ("Mark all as done" clears them all). Without the check you can mark one
+  yourself: right-click, "Mark as not done" (or `sidebar.sh notdone` in it). It costs one small Haiku request per
   finished turn; turn it off the same way (`judge off`). That call runs the
   plain `claude` program, never your own start command, with hooks, tools,
   MCP servers and session saving switched off.
-- **Sorted by what needs you**: `needs you`, then `unread`, then `to do`,
+- **Sorted by what needs you**: `needs you`, then unread (`unread` and
+  `not done☐`), then read `not done`,
   then `working`, then the rest by when they last changed, then
   windows without Claude Code.
   Click `sort:` at the top to switch to window-number order (kept after tmux
@@ -221,7 +227,7 @@ From the top:
     leaves this file). From a shell: `~/.tmux/sidebar/sched.py add|run|pause|
     resume|delete|list|parse`.
 - **Right-click a window row** for a menu: switch to it, mark it read (or
-  unread again) or wrapped up (or all read), remind me to come back to it
+  unread again), done or not done (or all read), remind me to come back to it
   later (or bring it back now), move it up, down or to the top (this changes
   the tmux window numbers), rename or close it, close every window listed
   below it (a quick clean-up: it asks first, says how many are still
