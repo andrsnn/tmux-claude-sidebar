@@ -29,6 +29,18 @@ if tmux list-sessions >/dev/null 2>&1; then
   done
   tmux set-hook -gu "session-window-changed[71]" 2>/dev/null || true
   tmux set-hook -gu "client-session-changed[71]" 2>/dev/null || true
+  # The window history (back / forward).
+  for h in session-window-changed client-session-changed client-attached window-unlinked; do
+    tmux set-hook -gu "$h[72]" 2>/dev/null || true
+  done
+  for o in @claude_sidebar_hist @claude_sidebar_hist_pos @claude_sidebar_hist_back \
+           @claude_sidebar_hist_fwd @claude_sidebar_nav_keys; do
+    tmux set-option -gu "$o" 2>/dev/null || true
+  done
+  # prefix b and B (or the keys you chose), only if they are still ours.
+  tmux list-keys -T prefix 2>/dev/null | grep 'sidebar.sh.* history-' |
+    awk '{ for (i = 1; i < NF; i++) if ($i == "prefix") { print $(i + 1); break } }' |
+    while read -r k; do tmux unbind-key -T prefix -- "$k" 2>/dev/null || true; done
   tmux list-panes -a -F '#{?@sidebar,#{pane_id},}' | grep . |
     while read -r p; do tmux kill-pane -t "$p"; done || true
   # Back to tmux's defaults, then re-read your config so any bindings of your

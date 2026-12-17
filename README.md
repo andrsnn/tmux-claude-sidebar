@@ -109,6 +109,29 @@ From the top:
   Click `sort:` at the top to switch to window-number order (kept after tmux
   restarts). The numbers shown are always the tmux window numbers, so
   `Ctrl-b 3` still goes to window 3.
+- **Back and forward** (`Ctrl-b b` / `Ctrl-b B`), like VS Code's Go Back
+  and Go Forward: every switch to a window (a click in the list, `Ctrl-b n`,
+  search, a new window, another session) is kept in a history. `Ctrl-b b`
+  goes back to the window you were in before, again for the one before that,
+  and `Ctrl-b B` goes forward again. Both repeat: `Ctrl-b b b b` goes back
+  three (each `b` within tmux's `repeat-time`, half a second). Going to a
+  window any other way after going back drops what was ahead and starts from
+  there, as in VS Code. Closed windows are skipped. The KEYS section shows
+  where each would take you (`◀ back · api-fix`), and a message says how many
+  steps are left each way. One history for the tmux server, 50 steps deep;
+  `~/.tmux/sidebar/sidebar.sh history list` prints it.
+  - `Ctrl-b b` replaces tmux-sensible's "last window" (`Ctrl-b l` still does
+    that); a key you bound yourself is left alone.
+  - Other keys: `set -g @claude_sidebar_back_key <key>` and
+    `@claude_sidebar_forward_key` (`off` for none) above the
+    tmux-claude-sidebar block in `~/.tmux.conf`.
+  - Without the prefix, add your own, e.g. Alt+Left / Alt+Right (this takes
+    those keys from Claude Code's prompt, which uses them to move by word):
+
+    ```tmux
+    bind-key -n M-Left  run-shell -b '~/.tmux/sidebar/sidebar.sh back #{q:client_name}'
+    bind-key -n M-Right run-shell -b '~/.tmux/sidebar/sidebar.sh forward #{q:client_name}'
+    ```
 - **Number keys by list position** (optional, off by default): click the
   `1-9` line under KEYS, or choose "Number keys: jump to list rows" in the
   right-click menu. `Ctrl-b 1` then goes to the top row of the list,
@@ -283,8 +306,10 @@ Right-click on a window row:
 ![The right-click menu for window 6: switch to it, mark as reviewed, mark as wrapped up, mark all as reviewed, move up, move down, move to the top, rename, close, close all below, and turn on the AI follow-up check.](docs/menu.png)
 
 Every default tmux key still works. The only new keys are `Ctrl-b S`,
-`Ctrl-b P`, `Ctrl-b F`, `Ctrl-b T`, `Ctrl-b u` and `Ctrl-b U` (tmux leaves
-`P`, `u` and `U` unbound; `u` and `U` are left alone if you bound them).
+`Ctrl-b P`, `Ctrl-b F`, `Ctrl-b T`, `Ctrl-b u`, `Ctrl-b U`, `Ctrl-b b` and
+`Ctrl-b B` (tmux leaves `P`, `u`, `U`, `b` and `B` unbound; `u`, `U`, `b`
+and `B` are left alone if you bound them; `b` replaces tmux-sensible's
+"last window", which `Ctrl-b l` also does).
 
 Clicking `×` on the "Review cache PR" row shows this prompt at the bottom.
 `y` closes the window, `n` keeps it:
@@ -417,6 +442,14 @@ closes the sidebars in a running tmux server. The plugins in `~/.tmux/plugins` a
   is showing. On the first two, tmux itself also
   unzooms the window you switched to (no shell, so nothing lags behind you)
   and `sidebar.sh ensure` puts its sidebar back if it is missing.
+- Back and forward: hooks (`session-window-changed`,
+  `client-session-changed`, `client-attached`, only for sessions a client is
+  on) add the window you are in to `@claude_sidebar_hist` (window ids, oldest
+  first) unless it is already the one at `@claude_sidebar_hist_pos`, dropping
+  what was ahead; `sidebar.sh back` / `forward` move the position and switch
+  there (`select-window` in the same session, so tmux's key repeat keeps
+  going). A lock directory serializes the background hooks and key presses;
+  `window-unlinked` drops closed windows.
 - `sched.py daemon` is started by the tmux config, once per tmux server (a
   lock file makes a second start exit), checks the schedules every 15
   seconds, and exits when the tmux server does. It writes a one-line-per-task
@@ -475,7 +508,8 @@ Both plugins were read in full at the pinned commits:
 - No network calls (`curl`, `wget` or similar), no `eval` of fetched content,
   and no file writes; everything goes through `tmux` commands.
 - tmux-sensible v3.0.0 sets options and adds `Ctrl-b R` (reload config),
-  `Ctrl-b C-p` / `C-n` (previous/next window) only if those keys are unbound.
+  `Ctrl-b C-p` / `C-n` (previous/next window) and `Ctrl-b b` (last window;
+  the sidebar makes it Back) only if those keys are unbound.
   It also tries the `utf8` options that tmux removed, which only print errors;
   the block hides them.
 - catppuccin v2.3.2 runs shell commands only from status modules you would

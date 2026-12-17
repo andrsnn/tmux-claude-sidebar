@@ -140,8 +140,8 @@ start=$(date +%s)
 SECONDS=0
 last_stall=0
 while :; do
-  info=$(tmux display-message -p -t "$pane" "#{pane_width}|#{pane_height}|#{pane_in_mode}|#{session_id}|#{window_active}|#{session_attached}|#{@claude_sidebar_keys}|#{@claude_sidebar_sort}|#{@claude_sidebar_stall}|#{@claude_sched_file}|#{prefix}|#{@claude_sidebar_stale_days}|#{@claude_sidebar_snoozed_open}|#{session_name}" 2>/dev/null) || exit 0
-  IFS='|' read -r width height inmode sid onwin attached keysmode sortmode stall schedf prefix staledays snzopen sess <<EOF
+  info=$(tmux display-message -p -t "$pane" "#{pane_width}|#{pane_height}|#{pane_in_mode}|#{session_id}|#{window_active}|#{session_attached}|#{@claude_sidebar_keys}|#{@claude_sidebar_sort}|#{@claude_sidebar_stall}|#{@claude_sched_file}|#{prefix}|#{@claude_sidebar_stale_days}|#{@claude_sidebar_snoozed_open}|#{@claude_sidebar_hist_back}|#{@claude_sidebar_hist_fwd}|#{@claude_sidebar_nav_keys}|#{session_name}" 2>/dev/null) || exit 0
+  IFS='|' read -r width height inmode sid onwin attached keysmode sortmode stall schedf prefix staledays snzopen hback hfwd navkeys sess <<EOF
 $info
 EOF
   # A stray scroll or drag can put the sidebar in copy mode, which freezes it.
@@ -462,13 +462,30 @@ EOF
   line ""
   # Clicking "1-9" switches what the number keys jump to.
   if [ "$keysmode" = position ]; then k1="1-9|jump to list row|K"; else k1="1-9|jump to window|K"; fi
+  # Back and forward (prefix b / B unless chosen otherwise), with the window
+  # each would go to. Only the keys sidebar.sh nav-keys bound are shown.
+  knav=""
+  for kv in $navkeys; do
+    k=${kv#*=}
+    case "$kv" in
+      back=*) d="◀ back" t=$hback ;;
+      fwd=*) d="▶ forward" t=$hfwd ;;
+      *) continue ;;
+    esac
+    tn=""
+    [ -n "$t" ] && tn=$(tmux display-message -p -t "$t" '#{window_name}' 2>/dev/null | tr '|' '/')
+    [ -n "$tn" ] && d="$d · $tn"
+    # One character keys are clickable (the click types prefix and the key).
+    case "$k" in ?) a=$k ;; *) a="" ;; esac
+    knav="$knav$k|$d|$a$NL"
+  done
   while IFS='|' read -r key desc act; do
     fit_ "$key" 4; k4=$F
     fit_ "$desc" $((inner - 5))
     line " ${ORANGE}${k4}${R}${F}"
     [ -n "$act" ] && [ "$row" -le "$height" ] && map="$map $((row - 1))=k:$act"
   done <<EOF
-$k1
+$knav$k1
 $KEYS
 EOF
   line ""

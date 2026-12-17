@@ -49,6 +49,13 @@
 #   sidebar.sh stale days N|load      how many days without a status change
 #                                     make a window stale (default 1)
 #   sidebar.sh stale list <session>   the stale window ids, one per line
+#   sidebar.sh back [client]          go back to the window you were in before
+#                                     (prefix b), like VS Code's Go Back
+#   sidebar.sh forward [client]       and forward again (prefix B)
+#   sidebar.sh history record <session>|prune|clear|list
+#                                     the window history behind back/forward
+#   sidebar.sh nav-keys               bind prefix b and B (or the keys in
+#                                     @claude_sidebar_back_key/_forward_key)
 # POSIX sh. Never fails loudly: hooks should not spam the status line.
 
 DIR=$(cd "$(dirname "$0")" && pwd)
@@ -822,6 +829,246 @@ read_key() {
   return 0
 }
 
+# Back and forward through the windows you were in, like VS Code's Go Back /
+# Go Forward. One history for the tmux server, kept in two global options:
+#   @claude_sidebar_hist      window ids, oldest first ("@3 @7 @2")
+#   @claude_sidebar_hist_pos  the index (from 0) of the window you are in
+# Going to a window any other way (a click, prefix n, search, a new window)
+# drops what was ahead of you and adds it at the end; going back or forward
+# moves along the list without changing it. Closed windows are dropped.
+# The windows back and forward would go to are kept in
+# @claude_sidebar_hist_back and @claude_sidebar_hist_fwd for the sidebar.
+HIST_MAX=50
+HIST_LOCK="$DIR/.history.lock"
+
+# Hooks run in the background, so two can change the list at once: a lock
+# (mkdir is atomic). A lock left by a process that is gone is taken over;
+# after about 2 seconds it goes ahead without one rather than hang a key.
+hist_lock() {
+  i=0
+  while ! mkdir "$HIST_LOCK" 2>/dev/null; do
+    i=$((i + 1))
+    holder=$(cat "$HIST_LOCK/pid" 2>/dev/null)
+    if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ "$i" -ge 40 ]; then
+      rm -rf "$HIST_LOCK"
+      mkdir "$HIST_LOCK" 2>/dev/null || return 0
+      break
+    fi
+    sleep 0.05
+  done
+  echo $$ > "$HIST_LOCK/pid"
+  return 0
+}
+
+hist_unlock() {
+  [ "$(cat "$HIST_LOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$HIST_LOCK"
+  return 0
+}
+
+# Read the list into H and P.
+hist_read() {
+  H=$(tmux show-option -gqv @claude_sidebar_hist 2>/dev/null)
+  P=$(tmux show-option -gqv @claude_sidebar_hist_pos 2>/dev/null)
+  case "$P" in ''|*[!0-9]*) P=0 ;; esac
+}
+
+# The n-th (from 0) id in H.
+hist_at() {
+  n=$1
+  # shellcheck disable=SC2086
+  set -- $H
+  [ "$n" -ge 0 ] && [ "$n" -lt $# ] || return 0
+  shift "$n"
+  printf '%s' "$1"
+}
+
+hist_len() {
+  # shellcheck disable=SC2086
+  set -- $H
+  echo $#
+}
+
+# Drop windows that no longer exist, and a window listed twice in a row (what
+# is left when the one between them closed). P stays on the same entry, or
+# the one before it if that entry went.
+hist_prune() {
+  live=" $(tmux list-windows -a -F '#{window_id}' 2>/dev/null | tr '\n' ' ') "
+  new="" last="" n=0 i=0 np=0
+  for w in $H; do
+    case "$live" in
+      *" $w "*) [ "$w" != "$last" ] && { new="$new $w"; last=$w; n=$((n + 1)); } ;;
+    esac
+    [ "$i" -le "$P" ] && [ "$n" -gt 0 ] && np=$((n - 1))
+    i=$((i + 1))
+  done
+  H=${new# } P=$np
+}
+
+# You are in window $1 now: if that is not where the list says you are, it is
+# a new step. What was ahead of you goes, $1 is added at the end.
+hist_visit() {
+  cur="$1"
+  [ -n "$cur" ] || return 0
+  [ "$(hist_at "$P")" = "$cur" ] && return 0
+  if [ -z "$H" ]; then
+    H=$cur P=0
+    return 0
+  fi
+  new="" i=0
+  for w in $H; do
+    [ "$i" -le "$P" ] && new="$new $w"
+    i=$((i + 1))
+  done
+  H="${new# } $cur"
+  P=$(hist_len)
+  P=$((P - 1))
+  # Keep the last $HIST_MAX.
+  while [ "$P" -ge "$HIST_MAX" ]; do
+    H=${H#* } P=$((P - 1))
+  done
+}
+
+hist_write() {
+  back="" fwd=""
+  [ "$P" -gt 0 ] && back=$(hist_at $((P - 1)))
+  fwd=$(hist_at $((P + 1)))
+  tmux set-option -g @claude_sidebar_hist "$H" \; \
+       set-option -g @claude_sidebar_hist_pos "$P" \; \
+       set-option -g @claude_sidebar_hist_back "$back" \; \
+       set-option -g @claude_sidebar_hist_fwd "$fwd" 2>/dev/null
+}
+
+# A hook: the window session $1 shows now (only sessions someone is looking
+# at; sidebar.conf checks that) is a step in the history. It is read now, not
+# when the hook fired, so a hook that runs late after back or forward finds
+# the list already there and changes nothing.
+hist_record() {
+  cur=$(tmux display-message -p -t "$1" '#{window_id}' 2>/dev/null)
+  [ -n "$cur" ] || return 0
+  hist_lock
+  hist_read
+  hist_prune
+  hist_visit "$cur"
+  hist_write
+  hist_unlock
+  wake
+  return 0
+}
+
+# prefix b / prefix B: go one step back or forward. The window you are in is
+# read, and the switch made, while holding the lock: with prefix b b b the
+# next press waits until the switch before it is done.
+hist_go() {
+  dir="$1" client="$2"
+  hist_lock
+  if [ -n "$client" ]; then
+    cur=$(tmux display-message -p -c "$client" '#{window_id}' 2>/dev/null)
+  else
+    cur=$(tmux display-message -p '#{window_id}' 2>/dev/null)
+  fi
+  [ -n "$cur" ] || { hist_unlock; return 0; }
+  hist_read
+  hist_prune
+  # A switch whose hook has not run yet is a step too.
+  hist_visit "$cur"
+  n=$(hist_len)
+  target=""
+  if [ "$dir" = back ]; then
+    [ "$P" -gt 0 ] && { P=$((P - 1)); target=$(hist_at "$P"); }
+  else
+    [ $((P + 1)) -lt "$n" ] && { P=$((P + 1)); target=$(hist_at "$P"); }
+  fi
+  hist_write
+  if [ -n "$target" ]; then
+    # In the same session select-window, which keeps tmux's repeat going
+    # (switch-client ends it, so prefix b b would type the second b).
+    if [ -n "$client" ]; then
+      here=$(tmux display-message -p -c "$client" '#{session_id}' 2>/dev/null)
+    else
+      here=$(tmux display-message -p '#{session_id}' 2>/dev/null)
+    fi
+    if [ "$(tmux display-message -p -t "$target" '#{session_id}' 2>/dev/null)" = "$here" ]; then
+      tmux select-window -t "$target" 2>/dev/null
+    elif [ -n "$client" ]; then
+      tmux switch-client -c "$client" -t "$target" 2>/dev/null
+    else
+      tmux switch-client -t "$target" 2>/dev/null
+    fi
+  fi
+  hist_unlock
+  if [ -z "$target" ]; then
+    if [ "$dir" = back ]; then msg="No earlier window to go back to"
+    else msg="Nothing to go forward to"; fi
+  else
+    name=$(tmux display-message -p -t "$target" '#{window_name}' 2>/dev/null | sed 's/#/##/g')
+    if [ "$dir" = back ]; then arrow="◀"; else arrow="▶"; fi
+    msg="$arrow $name   ($P back · $((n - 1 - P)) forward)"
+  fi
+  if [ -n "$client" ]; then tmux display-message -c "$client" "$msg" 2>/dev/null
+  else tmux display-message "$msg" 2>/dev/null; fi
+  wake
+  return 0
+}
+
+hist_cmd() {
+  case "$1" in
+    record) hist_record "$2" ;;
+    prune) hist_lock; hist_read; hist_prune; hist_write; hist_unlock; wake ;;
+    clear)
+      tmux set-option -gu @claude_sidebar_hist \; set-option -gu @claude_sidebar_hist_pos \; \
+           set-option -gu @claude_sidebar_hist_back \; set-option -gu @claude_sidebar_hist_fwd 2>/dev/null
+      wake ;;
+    list|'')
+      # The history, oldest first; ">" marks where you are.
+      hist_read
+      i=0
+      for w in $H; do
+        if [ "$i" = "$P" ]; then m=">"; else m=" "; fi
+        printf '%s %s %s\n' "$m" "$w" "$(tmux display-message -p -t "$w" '#{session_name}:#{window_index} #{window_name}' 2>/dev/null)"
+        i=$((i + 1))
+      done ;;
+  esac
+  return 0
+}
+
+# prefix b (back) and prefix B (forward), repeatable: after prefix b, b again
+# within tmux's repeat-time goes further back. Other keys can be chosen with
+#   set -g @claude_sidebar_back_key <key>     (off: no key)
+#   set -g @claude_sidebar_forward_key <key>
+# A key is only taken if it is free, already ours, or tmux-sensible's
+# "prefix b: last window" (back goes to the last window too, and further).
+# The keys bound are kept in @claude_sidebar_nav_keys ("back=b fwd=B").
+nav_keys() {
+  bk=$(tmux show-option -gqv @claude_sidebar_back_key)
+  fk=$(tmux show-option -gqv @claude_sidebar_forward_key)
+  [ -n "$bk" ] || bk=b
+  [ -n "$fk" ] || fk=B
+  # Let go of keys of ours that are no longer the chosen ones.
+  for old in $(tmux show-option -gqv @claude_sidebar_nav_keys); do
+    k=${old#*=}
+    [ "$k" = "$bk" ] || [ "$k" = "$fk" ] && continue
+    case "$(tmux list-keys -T prefix -- "$k" 2>/dev/null)" in
+      *sidebar.sh*history-*) tmux unbind-key -T prefix -- "$k" 2>/dev/null ;;
+    esac
+  done
+  bound=""
+  for pair in "back=$bk" "fwd=$fk"; do
+    what=${pair%%=*} k=${pair#*=}
+    case "$k" in off|none|'') continue ;; esac
+    cur=$(tmux list-keys -T prefix -- "$k" 2>/dev/null)
+    case "$cur" in
+      ''|*sidebar.sh*|*" last-window") ;;
+      *) continue ;;                       # yours: left alone
+    esac
+    if [ "$what" = back ]; then act=history-back; else act=history-forward; fi
+    tmux bind-key -r -T prefix -- "$k" run-shell -b "'$DIR/sidebar.sh' $act #{q:client_name}" 2>/dev/null &&
+      bound="$bound $pair"
+  done
+  if [ -n "$bound" ]; then tmux set-option -g @claude_sidebar_nav_keys "${bound# }"
+  else tmux set-option -gu @claude_sidebar_nav_keys; fi
+  return 0
+}
+
 cmd="$1"; [ $# -gt 0 ] && shift
 case "$cmd" in
   ensure) ensure "$@" ;;
@@ -860,6 +1107,10 @@ case "$cmd" in
   jump) jump "$@" ;;
   stale) stale "$@" ;;
   kill-windows) kill_windows "$@" ;;
-  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|notdone|judge|sched|keys|jump|stale|prs|snooze|snooze-ask|unsnooze|snoozed|kill-windows" >&2; exit 2 ;;
+  back|history-back) hist_go back "$@" ;;
+  forward|history-forward) hist_go forward "$@" ;;
+  history) hist_cmd "$@" ;;
+  nav-keys) nav_keys ;;
+  *) echo "usage: $0 ensure|ensure-session|ensure-all|toggle|click|guard|resize|cleanup|width|dragged|seen|sort|search|act|move|read|unread|toggle-read|dblclick|save-double-click|read-key|save-right-click|wrapped|notdone|judge|sched|keys|jump|stale|prs|snooze|snooze-ask|unsnooze|snoozed|kill-windows|back|forward|history|nav-keys" >&2; exit 2 ;;
 esac
 exit 0

@@ -411,6 +411,7 @@ def run(c, work, proj):
     width_checks(c, W)
     attention_checks(c, W, ec)
     keys_checks(c, W)
+    history_checks(c, W)
     stale_checks(c, W)
     menu_checks(c, W)
     snooze_checks(c, W)
@@ -1601,6 +1602,128 @@ def sched_checks(c, W):
         if server_path:
             tmux("set-environment", "-g", "PATH", server_path)
         tmux("source-file", CONF)          # starts the scheduler again
+
+
+def history_checks(c, W):
+    """Back and forward through the windows you were in (prefix b / B)."""
+    sh = os.path.join(HOME, ".tmux", "sidebar", "sidebar.sh")
+    side = lambda *a: subprocess.run([sh, *a], env=tmux_env(), capture_output=True, text=True).stdout
+    hist = lambda: (tmux("show", "-gqv", "@claude_sidebar_hist").split(),
+                    tmux("show", "-gqv", "@claude_sidebar_hist_pos"))
+    start = current_window()
+    made = [tmux("new-window", "-d", "-t", "work", "-P", "-F", "#{window_id}") for _ in range(3)]
+    a, b, d = made
+    try:
+        for k, what in (("b", "history-back"), ("B", "history-forward")):
+            kb = tmux("list-keys", "-T", "prefix", k)
+            check("history: prefix %s is %s, and repeats" % (k, what.split("-")[1]),
+                  what in kb and " -r " in kb, kb)
+        check("history: tmux-sensible's prefix b (last window) was taken over",
+              "last-window" not in tmux("list-keys", "-T", "prefix", "b"))
+        side("history", "clear")
+        for w in (a, b, d):
+            tmux("select-window", "-t", w)
+            check("history: a switch is recorded (%s)" % w,
+                  wait(lambda: hist()[0][-1:] == [w], 3), hist())
+        check("history: in the order you went", hist()[0] == [a, b, d] and hist()[1] == "2", hist())
+        c.prefix("b")
+        check("history: prefix b goes back", wait(lambda: current_window() == b, 3), current_window())
+        check("history: ...without changing the list", hist() == ([a, b, d], "1"), hist())
+        check("history: the sidebar says where back and forward go",
+              wait(lambda: any("◀ back · " + fmt(a, "#{window_name}")[:8] in l for l in sidebar_lines())
+                   and any("▶ forward · " + fmt(d, "#{window_name}")[:6] in l for l in sidebar_lines()), 3),
+              "\n".join(sidebar_lines()))
+        c.prefix("b")
+        check("history: prefix b again goes further back", wait(lambda: current_window() == a, 3))
+        c.prefix("b")
+        time.sleep(0.8)
+        check("history: nothing before the first window: stays", current_window() == a and hist()[1] == "0")
+        c.prefix("B")
+        check("history: prefix B goes forward", wait(lambda: current_window() == b, 3), current_window())
+        c.prefix("B")
+        check("history: ...and forward again", wait(lambda: current_window() == d, 3), current_window())
+        c.prefix("B")
+        time.sleep(0.8)
+        check("history: nothing after the last: stays", current_window() == d and hist()[1] == "2")
+        # prefix b b: the second b within repeat-time goes back again, and is
+        # not typed into the window.
+        time.sleep(0.7)
+        main_b = main_pane(b)
+        os.write(c.fd, b"\x02")
+        time.sleep(0.1)
+        os.write(c.fd, b"b")
+        time.sleep(0.15)
+        os.write(c.fd, b"b")
+        check("history: prefix b b goes back two", wait(lambda: current_window() == a, 3), (current_window(), hist()))
+        check("history: ...the second b is not typed anywhere",
+              not any(l.rstrip().endswith("$ b") or l.rstrip().endswith("# b")
+                      for l in tmux("capture-pane", "-p", "-t", main_b).splitlines()))
+        time.sleep(0.7)
+        # Going somewhere else drops what was ahead, like VS Code.
+        tmux("select-window", "-t", d)
+        check("history: a new switch drops what was ahead",
+              wait(lambda: hist() == ([a, d], "1"), 3), hist())
+        c.prefix("b")
+        check("history: back from there is where you were", wait(lambda: current_window() == a, 3))
+        # A detached session's windows changing is not you moving.
+        tmux("new-session", "-d", "-s", "histother", "-x", "100", "-y", "30")
+        tmux("new-window", "-d", "-t", "histother")
+        before = hist()
+        tmux("select-window", "-t", "histother:2")
+        time.sleep(1)
+        check("history: a session nobody looks at is not recorded", hist() == before, (before, hist()))
+        # Another session: back and forward cross sessions.
+        client = tmux("list-clients", "-F", "#{client_name}").split()[0]
+        other = fmt("histother:", "#{window_id}")
+        tmux("switch-client", "-c", client, "-t", "histother")
+        check("history: switching session is recorded", wait(lambda: hist()[0][-1:] == [other], 3), hist())
+        c.prefix("b")
+        check("history: back crosses sessions",
+              wait(lambda: tmux("display", "-p", "-c", client, "#{session_name}") == "work"
+                   and current_window() == a, 3))
+        c.prefix("B")
+        check("history: ...and forward too",
+              wait(lambda: tmux("display", "-p", "-c", client, "#{window_id}") == other, 3), hist())
+        tmux("switch-client", "-c", client, "-t", a)
+        tmux("kill-session", "-t", "histother")
+        # Closed windows are dropped.
+        for w in (d, b):
+            tmux("select-window", "-t", w)
+            wait(lambda: hist()[0][-1:] == [w], 3)
+        check("history: before closing one", hist()[0][-3:] == [a, d, b], hist())
+        tmux("kill-window", "-t", d)
+        check("history: closed windows are dropped",
+              wait(lambda: d not in hist()[0] and other not in hist()[0], 3), hist())
+        c.prefix("b")
+        check("history: back skips them", wait(lambda: current_window() == a, 3), (current_window(), hist()))
+        out = side("history", "list")
+        check("history: sidebar.sh history list marks where you are",
+              any(l.startswith("> " + a) for l in out.splitlines()), out)
+        # Your own binding for the key is kept; @claude_sidebar_back_key off
+        # lets go of ours.
+        tmux("bind-key", "-T", "prefix", "B", "display-message", "mine")
+        side("nav-keys")
+        check("history: your own binding for B is left alone",
+              "mine" in tmux("list-keys", "-T", "prefix", "B") and
+              tmux("show", "-gqv", "@claude_sidebar_nav_keys") == "back=b")
+        tmux("set", "-g", "@claude_sidebar_back_key", "off")
+        side("nav-keys")
+        check("history: @claude_sidebar_back_key off unbinds prefix b",
+              tmux("list-keys", "-T", "prefix", "b", check=False) == "")
+        tmux("set", "-gu", "@claude_sidebar_back_key")
+        tmux("unbind-key", "-T", "prefix", "B")
+        side("nav-keys")
+        check("history: and back again", "history-back" in tmux("list-keys", "-T", "prefix", "b")
+              and "history-forward" in tmux("list-keys", "-T", "prefix", "B"))
+    finally:
+        tmux("set", "-gu", "@claude_sidebar_back_key", check=False)
+        if "history-forward" not in tmux("list-keys", "-T", "prefix", "B", check=False):
+            tmux("unbind-key", "-T", "prefix", "B", check=False)
+            side("nav-keys")
+        tmux("kill-session", "-t", "histother", check=False)
+        for w in made:
+            tmux("kill-window", "-t", w, check=False)
+        tmux("select-window", "-t", start, check=False)
 
 
 def stale_checks(c, W):
